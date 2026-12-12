@@ -1,7 +1,11 @@
 "use client";
 
 import { useState, useRef, useEffect, useMemo } from "react";
+import { ArrowLeftRight } from "lucide-react";
 import type { Expense } from "@/lib/api";
+import { isTransferExpense } from "@/lib/api";
+import { useTheme } from "./ThemeProvider";
+import { formatLabel } from "@/lib/themes";
 
 interface Props {
   expenses: Expense[];
@@ -16,6 +20,7 @@ interface Props {
  * based on the user's current input.
  */
 export function TagOverview({ expenses, currentUserId }: Props) {
+  const { theme } = useTheme();
   const [filterInput, setFilterInput] = useState("");
   const [showDropdown, setShowDropdown] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(-1);
@@ -124,7 +129,7 @@ export function TagOverview({ expenses, currentUserId }: Props) {
   return (
     <div className="card-tactical">
       <h3 className="text-[11px] uppercase tracking-[0.25em] text-tac-muted font-mono mb-3 border-b border-tac-border pb-2">
-        [ Expenses by Tag ]
+        {formatLabel("[ Expenses by Tag ]", theme)}
       </h3>
 
       {/* Filter input with dropdown */}
@@ -197,6 +202,7 @@ export function TagOverview({ expenses, currentUserId }: Props) {
               <div className="space-y-1.5">
                 {exps.map((expense) => {
                   const isPayer = expense.payer_id === currentUserId;
+                  const isTransfer = isTransferExpense(expense);
                   return (
                     <div
                       key={expense.id}
@@ -206,6 +212,12 @@ export function TagOverview({ expenses, currentUserId }: Props) {
                         <span className="text-tac-primary truncate">
                           {expense.name}
                         </span>
+                        {isTransfer && (
+                          <span className="badge-tactical-green text-[9px] py-0 px-1 inline-flex items-center gap-0.5 flex-shrink-0">
+                            <ArrowLeftRight className="w-2.5 h-2.5" />
+                            TRANSFER
+                          </span>
+                        )}
                         {isPayer && (
                           <span className="text-[9px] text-tac-accent/60 uppercase tracking-wider flex-shrink-0">
                             (PAID)
@@ -244,6 +256,7 @@ export function TagOverview({ expenses, currentUserId }: Props) {
           <div className="space-y-1.5">
             {untaggedExpenses.map((expense) => {
               const isPayer = expense.payer_id === currentUserId;
+              const isTransfer = isTransferExpense(expense);
               return (
                 <div
                   key={expense.id}
@@ -253,6 +266,12 @@ export function TagOverview({ expenses, currentUserId }: Props) {
                     <span className="text-tac-dim truncate">
                       {expense.name}
                     </span>
+                    {isTransfer && (
+                      <span className="badge-tactical-green text-[9px] py-0 px-1 inline-flex items-center gap-0.5 flex-shrink-0">
+                        <ArrowLeftRight className="w-2.5 h-2.5" />
+                        TRANSFER
+                      </span>
+                    )}
                     {isPayer && (
                       <span className="text-[9px] text-tac-accent/60 uppercase tracking-wider flex-shrink-0">
                         (PAID)

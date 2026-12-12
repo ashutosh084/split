@@ -1,6 +1,16 @@
 import { Hono } from "hono";
+import { z } from "zod";
+import { zValidator } from "@hono/zod-validator";
 import type { Bindings, Variables } from "../types";
 import { authRequired } from "../middleware/auth";
+import {
+  aggregateNetCounterparts,
+  fetchTagNamesByExpense,
+  formatConstituentExpenses,
+  round2,
+  type FriendUserRow,
+  type NetSplitRow,
+} from "../utils/balances";
 
 export const userRoutes = new Hono<{
   Bindings: Bindings;
@@ -58,6 +68,332 @@ userRoutes.get("/me/dashboard", async (c) => {
     iOwe: iOwe?.total ?? 0,
     othersOweMe: othersOweMe?.total ?? 0,
     netBalance: (othersOweMe?.total ?? 0) - (iOwe?.total ?? 0),
+  });
+});
+
+/**
+ * GET /api/users/me/balances
+ * Returns aggregated financial breakdown grouped by counterpart user.
+ * Query param: ?type=i_owe | others_owe | net | total_spent (default: i_owe)
+ */
+userRoutes.get("/me/balances", async (c) => {
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+  const userId = currentUser.userId;
+  const type = c.req.query("type") || "i_owe";
+  const includeSettled = c.req.query("includeSettled") === "true";
+
+  if (type === "i_owe") {
+    const rows = await db
+      .prepare(
+        `SELECT 
+           e.payer_id AS user_id,
+           p.name AS user_name,
+           p.username AS user_username,
+           p.email AS user_email,
+           ROUND(SUM(s.amount_owed), 2) AS total_amount,
+           COUNT(DISTINCT e.id) AS expense_count
+         FROM ExpenseSplits s
+         JOIN Expenses e ON s.expense_id = e.id
+         JOIN Users p ON e.payer_id = p.id
+         WHERE s.user_id = ? 
+           AND s.is_paid = 0 
+           AND e.payer_id != ?
+         GROUP BY e.payer_id
+         ORDER BY total_amount DESC`,
+      )
+      .bind(userId, userId)
+      .all();
+
+    const counterparts = (rows.results as Array<Record<string, unknown>>).map((r) => ({
+      userId: r.user_id as string,
+      name: r.user_name as string,
+      username: (r.user_username as string) || null,
+      email: r.user_email as string,
+      totalAmount: Number(r.total_amount) || 0,
+      expenseCount: Number(r.expense_count) || 0,
+    }));
+
+    const total = counterparts.reduce((sum, c) => sum + c.totalAmount, 0);
+    return c.json({ type, total, counterparts });
+  }
+
+  if (type === "others_owe") {
+    const rows = await db
+      .prepare(
+        `SELECT 
+           s.user_id AS user_id,
+           u.name AS user_name,
+           u.username AS user_username,
+           u.email AS user_email,
+           ROUND(SUM(s.amount_owed), 2) AS total_amount,
+           COUNT(DISTINCT e.id) AS expense_count
+         FROM ExpenseSplits s
+         JOIN Expenses e ON s.expense_id = e.id
+         JOIN Users u ON s.user_id = u.id
+         WHERE e.payer_id = ? 
+           AND s.is_paid = 0 
+           AND s.user_id != ?
+         GROUP BY s.user_id
+         ORDER BY total_amount DESC`,
+      )
+      .bind(userId, userId)
+      .all();
+
+    const counterparts = (rows.results as Array<Record<string, unknown>>).map((r) => ({
+      userId: r.user_id as string,
+      name: r.user_name as string,
+      username: (r.user_username as string) || null,
+      email: r.user_email as string,
+      totalAmount: Number(r.total_amount) || 0,
+      expenseCount: Number(r.expense_count) || 0,
+    }));
+
+    const total = counterparts.reduce((sum, c) => sum + c.totalAmount, 0);
+    return c.json({ type, total, counterparts });
+  }
+
+  if (type === "net") {
+    // Bilateral balance: calculate what they owe me vs what I owe them, with distinct expense counts
+    const [othersOweRes, iOweRes, friendsRes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT s.user_id AS counterpart_id, u.name, u.username, u.email,
+                  e.id AS expense_id, s.amount_owed
+           FROM ExpenseSplits s
+           JOIN Expenses e ON s.expense_id = e.id
+           JOIN Users u ON s.user_id = u.id
+           WHERE e.payer_id = ? AND s.is_paid = 0 AND s.user_id != ?`,
+        )
+        .bind(userId, userId)
+        .all<NetSplitRow>(),
+      db
+        .prepare(
+          `SELECT e.payer_id AS counterpart_id, p.name, p.username, p.email,
+                  e.id AS expense_id, s.amount_owed
+           FROM ExpenseSplits s
+           JOIN Expenses e ON s.expense_id = e.id
+           JOIN Users p ON e.payer_id = p.id
+           WHERE s.user_id = ? AND s.is_paid = 0 AND e.payer_id != ?`,
+        )
+        .bind(userId, userId)
+        .all<NetSplitRow>(),
+      db
+        .prepare(
+          `SELECT u.id, u.name, u.username, u.email
+           FROM Friends f
+           JOIN Users u ON u.id = CASE WHEN f.user_id_1 = ? THEN f.user_id_2 ELSE f.user_id_1 END
+           WHERE f.user_id_1 = ? OR f.user_id_2 = ?`,
+        )
+        .bind(userId, userId, userId)
+        .all<FriendUserRow>(),
+    ]);
+
+    const counterparts = aggregateNetCounterparts({
+      othersOweRows: othersOweRes.results || [],
+      iOweRows: iOweRes.results || [],
+      friendRows: friendsRes.results || [],
+      includeSettled,
+    });
+
+    const total = round2(
+      counterparts.reduce((sum, item) => sum + item.totalAmount, 0),
+    );
+    return c.json({ type, total, counterparts });
+  }
+
+  // total_spent
+  const rows = await db
+    .prepare(
+      `SELECT 
+         e.payer_id AS user_id,
+         p.name AS user_name,
+         p.username AS user_username,
+         p.email AS user_email,
+         ROUND(SUM(s.amount_owed), 2) AS total_amount,
+         COUNT(DISTINCT e.id) AS expense_count
+       FROM ExpenseSplits s
+       JOIN Expenses e ON s.expense_id = e.id
+       JOIN Users p ON e.payer_id = p.id
+       WHERE s.user_id = ?
+       GROUP BY e.payer_id
+       ORDER BY total_amount DESC`,
+    )
+    .bind(userId)
+    .all();
+
+  const counterparts = (rows.results as Array<Record<string, unknown>>).map((r) => ({
+    userId: r.user_id as string,
+    name: r.user_name as string,
+    username: (r.user_username as string) || null,
+    email: r.user_email as string,
+    totalAmount: Number(r.total_amount) || 0,
+    expenseCount: Number(r.expense_count) || 0,
+  }));
+
+  const total = counterparts.reduce((sum, c) => sum + c.totalAmount, 0);
+  return c.json({ type, total, counterparts });
+});
+
+/**
+ * GET /api/users/me/balances/:counterpartId/expenses
+ * Returns the exact constituent expenses between current user and counterpart.
+ * Query param: ?type=i_owe | others_owe | all (default: i_owe)
+ */
+userRoutes.get("/me/balances/:counterpartId/expenses", async (c) => {
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+  const userId = currentUser.userId;
+  const counterpartId = c.req.param("counterpartId");
+  const type = c.req.query("type") || "i_owe";
+
+  // Fetch counterpart user info
+  const counterpart = await db
+    .prepare("SELECT id, name, username, email FROM Users WHERE id = ?")
+    .bind(counterpartId)
+    .first<{ id: string; name: string; username: string | null; email: string }>();
+
+  if (!counterpart) {
+    return c.json({ error: "Counterpart user not found" }, 404);
+  }
+
+  let query = "";
+  let bindings: string[] = [];
+
+  if (type === "i_owe") {
+    // Unpaid expenses where counterpart is payer and current user owes money
+    query = `
+      SELECT 
+        e.id,
+        e.name,
+        e.description,
+        e.amount AS total_expense_amount,
+        e.created_at,
+        e.payer_id,
+        p.name AS payer_name,
+        e.group_id,
+        g.name AS group_name,
+        s.id AS split_id,
+        s.amount_owed AS my_split_amount,
+        s.is_paid,
+        s.settlement_requested
+      FROM Expenses e
+      JOIN ExpenseSplits s ON s.expense_id = e.id
+      JOIN Users p ON e.payer_id = p.id
+      LEFT JOIN Groups g ON e.group_id = g.id
+      WHERE e.payer_id = ?
+        AND s.user_id = ?
+        AND s.is_paid = 0
+      ORDER BY e.created_at DESC
+    `;
+    bindings = [counterpartId, userId];
+  } else if (type === "others_owe") {
+    // Unpaid expenses where current user is payer and counterpart owes money
+    query = `
+      SELECT 
+        e.id,
+        e.name,
+        e.description,
+        e.amount AS total_expense_amount,
+        e.created_at,
+        e.payer_id,
+        p.name AS payer_name,
+        e.group_id,
+        g.name AS group_name,
+        s.id AS split_id,
+        s.amount_owed AS my_split_amount,
+        s.is_paid,
+        s.settlement_requested
+      FROM Expenses e
+      JOIN ExpenseSplits s ON s.expense_id = e.id
+      JOIN Users p ON e.payer_id = p.id
+      LEFT JOIN Groups g ON e.group_id = g.id
+      WHERE e.payer_id = ?
+        AND s.user_id = ?
+        AND s.is_paid = 0
+      ORDER BY e.created_at DESC
+    `;
+    bindings = [userId, counterpartId];
+  } else if (type === "net") {
+    // Unpaid expenses in both directions for bilateral net breakdown
+    query = `
+      SELECT 
+        e.id,
+        e.name,
+        e.description,
+        e.amount AS total_expense_amount,
+        e.created_at,
+        e.payer_id,
+        p.name AS payer_name,
+        e.group_id,
+        g.name AS group_name,
+        s.id AS split_id,
+        s.amount_owed AS my_split_amount,
+        s.is_paid,
+        s.settlement_requested
+      FROM Expenses e
+      JOIN ExpenseSplits s ON s.expense_id = e.id
+      JOIN Users p ON e.payer_id = p.id
+      LEFT JOIN Groups g ON e.group_id = g.id
+      WHERE ((e.payer_id = ? AND s.user_id = ?)
+         OR (e.payer_id = ? AND s.user_id = ?))
+        AND s.is_paid = 0
+      ORDER BY e.created_at DESC
+    `;
+    bindings = [counterpartId, userId, userId, counterpartId];
+  } else {
+    // Both directions including settled history (e.g. total_spent / all)
+    query = `
+      SELECT 
+        e.id,
+        e.name,
+        e.description,
+        e.amount AS total_expense_amount,
+        e.created_at,
+        e.payer_id,
+        p.name AS payer_name,
+        e.group_id,
+        g.name AS group_name,
+        s.id AS split_id,
+        s.amount_owed AS my_split_amount,
+        s.is_paid,
+        s.settlement_requested
+      FROM Expenses e
+      JOIN ExpenseSplits s ON s.expense_id = e.id
+      JOIN Users p ON e.payer_id = p.id
+      LEFT JOIN Groups g ON e.group_id = g.id
+      WHERE (e.payer_id = ? AND s.user_id = ?)
+         OR (e.payer_id = ? AND s.user_id = ?)
+      ORDER BY e.created_at DESC
+    `;
+    bindings = [counterpartId, userId, userId, counterpartId];
+  }
+
+  const expensesResult = await db.prepare(query).bind(...bindings).all();
+  const rawExpenses = expensesResult.results as Array<Record<string, unknown>>;
+
+  const tagsByExpense = await fetchTagNamesByExpense(
+    db,
+    rawExpenses.map((r) => r.id as string),
+  );
+
+  const { expenses, total } = formatConstituentExpenses(
+    rawExpenses,
+    tagsByExpense,
+    userId,
+    type === "net",
+  );
+
+  return c.json({
+    counterpart: {
+      userId: counterpart.id,
+      name: counterpart.name,
+      username: counterpart.username,
+      email: counterpart.email,
+    },
+    type,
+    total,
+    expenses,
   });
 });
 
@@ -136,3 +472,59 @@ userRoutes.get("/search", async (c) => {
 
   return c.json({ users: users.results });
 });
+
+const updateThemeSchema = z.object({
+  theme: z.enum(["tactical", "material-you"]),
+});
+
+/**
+ * PATCH /api/users/me/theme
+ * Persists the authenticated user's selected UI theme.
+ */
+userRoutes.patch(
+  "/me/theme",
+  zValidator("json", updateThemeSchema),
+  async (c) => {
+    const currentUser = c.get("user");
+    const { theme } = c.req.valid("json");
+    const db = c.env.DB;
+
+    await db
+      .prepare("UPDATE Users SET theme = ? WHERE id = ?")
+      .bind(theme, currentUser.userId)
+      .run();
+
+    return c.json({ theme });
+  },
+);
+
+const updatePaletteSchema = z.object({
+  palette: z.enum([
+    "phosphor-green",
+    "amber-crt",
+    "cyber-cyan",
+    "royal-violet",
+    "cobalt-blue",
+  ]),
+});
+
+/**
+ * PATCH /api/users/me/palette
+ * Persists the authenticated user's selected color palette.
+ */
+userRoutes.patch(
+  "/me/palette",
+  zValidator("json", updatePaletteSchema),
+  async (c) => {
+    const currentUser = c.get("user");
+    const { palette } = c.req.valid("json");
+    const db = c.env.DB;
+
+    await db
+      .prepare("UPDATE Users SET color_palette = ? WHERE id = ?")
+      .bind(palette, currentUser.userId)
+      .run();
+
+    return c.json({ palette });
+  },
+);

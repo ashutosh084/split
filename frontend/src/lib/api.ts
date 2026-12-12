@@ -16,20 +16,48 @@ export async function apiFetch<T = unknown>(
 ): Promise<T> {
   const { method = "GET", body, headers = {} } = options;
 
+  const authHeaders: Record<string, string> = { ...headers };
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("auth_token");
+    if (token && !authHeaders["Authorization"]) {
+      authHeaders["Authorization"] = `Bearer ${token}`;
+    }
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...headers,
+      ...authHeaders,
     },
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  const data = await res.json();
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
 
   if (!res.ok) {
-    throw new ApiError(data.error || "Request failed", res.status);
+    if (res.status === 401 && typeof window !== "undefined") {
+      localStorage.removeItem("auth_token");
+    }
+    const errorMessage =
+      typeof data.error === "string"
+        ? data.error
+        : data.error?.message ||
+          (Array.isArray(data.error?.issues)
+            ? data.error.issues
+                .map((i: { message?: string }) => i.message)
+                .filter(Boolean)
+                .join(", ")
+            : undefined) ||
+          data.message ||
+          "Request failed";
+    throw new ApiError(errorMessage, res.status);
   }
 
   return data as T;
@@ -59,12 +87,23 @@ export interface RegisterPayload {
   username: string;
 }
 
+export type ThemeId = "tactical" | "material-you";
+
+export type PaletteId =
+  | "phosphor-green"
+  | "amber-crt"
+  | "cyber-cyan"
+  | "royal-violet"
+  | "cobalt-blue";
+
 export interface User {
   id: string;
   email: string;
   name: string;
   username: string;
   isAdmin: boolean;
+  theme?: ThemeId | null;
+  colorPalette?: PaletteId | null;
 }
 
 export interface AuthResponse {
@@ -74,10 +113,14 @@ export interface AuthResponse {
 }
 
 export async function login(payload: LoginPayload) {
-  return apiFetch<AuthResponse>("/api/auth/login", {
+  const res = await apiFetch<AuthResponse>("/api/auth/login", {
     method: "POST",
     body: payload,
   });
+  if (res.token && typeof window !== "undefined") {
+    localStorage.setItem("auth_token", res.token);
+  }
+  return res;
 }
 
 export async function register(payload: RegisterPayload) {
@@ -88,6 +131,9 @@ export async function register(payload: RegisterPayload) {
 }
 
 export async function logout() {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("auth_token");
+  }
   return apiFetch<{ message: string }>("/api/auth/logout", {
     method: "POST",
   });
@@ -95,6 +141,20 @@ export async function logout() {
 
 export async function getMe() {
   return apiFetch<{ user: User }>("/api/auth/me");
+}
+
+export async function updateTheme(theme: ThemeId) {
+  return apiFetch<{ theme: ThemeId }>("/api/users/me/theme", {
+    method: "PATCH",
+    body: { theme },
+  });
+}
+
+export async function updatePalette(palette: PaletteId) {
+  return apiFetch<{ palette: PaletteId }>("/api/users/me/palette", {
+    method: "PATCH",
+    body: { palette },
+  });
 }
 
 // --- Expenses ---
@@ -111,11 +171,15 @@ export interface CreateExpensePayload {
   tags?: string[];
   splits: Split[];
   groupId?: string;
+  payerId?: string;
 }
 
 export interface Expense {
   id: string;
   payer_id: string;
+  created_by?: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
   payer_name: string;
   amount: number;
   name: string;
@@ -134,9 +198,32 @@ export interface ExpenseSplit {
   settlement_requested: number;
 }
 
+/**
+ * Identifies a 1-to-1 transfer purely from its split structure:
+ * 2 users involved, one with ₹0.00 share and the other with the full amount.
+ */
+export function isTransferExpense(expense: Expense): boolean {
+  if (!expense.splits || expense.splits.length !== 2 || expense.amount <= 0) {
+    return false;
+  }
+  const zeroSplits = expense.splits.filter(
+    (s) => Math.abs(s.amount_owed) < 0.005,
+  );
+  const fullSplits = expense.splits.filter(
+    (s) => Math.abs(s.amount_owed - expense.amount) < 0.01,
+  );
+  return zeroSplits.length === 1 && fullSplits.length === 1;
+}
+
 export interface Tag {
   id: string;
   name: string;
+}
+
+export interface ScannedBillResult {
+  name: string;
+  amount: number;
+  description?: string;
 }
 
 export async function createExpense(payload: CreateExpensePayload) {
@@ -144,6 +231,35 @@ export async function createExpense(payload: CreateExpensePayload) {
     method: "POST",
     body: payload,
   });
+}
+
+export async function scanBillImage(
+  imageBlob: Blob,
+): Promise<ScannedBillResult> {
+  const formData = new FormData();
+  formData.append("bill_image", imageBlob, "receipt_scan.jpg");
+
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("auth_token");
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
+
+  const res = await fetch(`${API_BASE}/api/expenses/scan-bill`, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: formData,
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new ApiError(data.error || "Failed to scan bill", res.status);
+  }
+
+  return data as ScannedBillResult;
 }
 
 export async function getExpenses() {
@@ -167,6 +283,27 @@ export async function approveSettlement(expenseId: string, splitId: string) {
   );
 }
 
+export async function assignExpenseToGroup(expenseId: string, groupId: string) {
+  return apiFetch<{
+    message: string;
+    expenseId: string;
+    groupId: string;
+    groupName: string;
+  }>(`/api/expenses/${expenseId}/group`, {
+    method: "PATCH",
+    body: { groupId },
+  });
+}
+
+export async function deleteExpense(expenseId: string, force?: boolean) {
+  const endpoint = force
+    ? `/api/expenses/${expenseId}?force=true`
+    : `/api/expenses/${expenseId}`;
+  return apiFetch<{ message: string; expenseId: string }>(endpoint, {
+    method: "DELETE",
+  });
+}
+
 // --- Groups ---
 
 export interface Group {
@@ -176,6 +313,7 @@ export interface Group {
   created_by: string;
   created_at: number;
   memberCount: number;
+  memberIds?: string[];
   /** Net balance for the current user within this group (lent - borrowed). */
   netBalance?: number;
 }
@@ -184,6 +322,7 @@ export interface GroupMember {
   id: string;
   email: string;
   name: string;
+  username?: string;
 }
 
 export interface GroupInsights {
@@ -203,6 +342,7 @@ export interface GroupDetail extends Group {
 export interface CreateGroupPayload {
   name: string;
   description?: string;
+  memberIds?: string[];
 }
 
 export async function getGroups() {
@@ -233,6 +373,7 @@ export interface Friend {
   id: string;
   email: string;
   name: string;
+  username?: string;
 }
 
 export interface FriendRequest {
@@ -332,26 +473,170 @@ export interface AdminUser {
   id: string;
   email: string;
   name: string;
-  is_approved: number;
+  username?: string;
   is_admin: number;
-}
-
-export async function getPendingUsers() {
-  return apiFetch<{ users: AdminUser[] }>("/api/admin/users/pending");
-}
-
-export async function approveUser(userId: string) {
-  return apiFetch<{ message: string }>(`/api/admin/users/${userId}/approve`, {
-    method: "PATCH",
-  });
+  is_blocked: number;
 }
 
 export async function getAllUsers() {
   return apiFetch<{ users: AdminUser[] }>("/api/admin/users");
 }
 
-export async function deleteUser(userId: string) {
-  return apiFetch<{ message: string }>(`/api/admin/users/${userId}`, {
-    method: "DELETE",
+export async function blockUser(userId: string) {
+  return apiFetch<{ message: string }>(`/api/admin/users/${userId}/block`, {
+    method: "PATCH",
   });
 }
+
+export async function unblockUser(userId: string) {
+  return apiFetch<{ message: string }>(`/api/admin/users/${userId}/unblock`, {
+    method: "PATCH",
+  });
+}
+
+// --- Balances Drill-down ---
+
+export interface BalanceCounterpart {
+  userId: string;
+  name: string;
+  username: string | null;
+  email: string;
+  totalAmount: number;
+  lentAmount?: number;
+  borrowedAmount?: number;
+  expenseCount: number;
+  isFriend?: boolean;
+}
+
+export interface BalanceBreakdownResponse {
+  type: string;
+  total: number;
+  counterparts: BalanceCounterpart[];
+}
+
+export interface ConstituentExpense {
+  id: string;
+  name: string;
+  description: string | null;
+  totalExpenseAmount: number;
+  mySplitAmount: number;
+  createdAt: number;
+  payerId: string;
+  payerName: string;
+  groupId: string | null;
+  groupName: string | null;
+  splitId: string;
+  isPaid: number;
+  settlementRequested: number;
+  tags: string[];
+}
+
+export interface ConstituentExpensesResponse {
+  counterpart: {
+    userId: string;
+    name: string;
+    username: string | null;
+    email: string;
+  };
+  type: string;
+  total: number;
+  expenses: ConstituentExpense[];
+}
+
+export async function getOverviewBalances(
+  type: string = "i_owe",
+  options?: { includeSettled?: boolean },
+) {
+  const params = new URLSearchParams({ type });
+  if (options?.includeSettled) {
+    params.set("includeSettled", "true");
+  }
+  return apiFetch<BalanceBreakdownResponse>(
+    `/api/users/me/balances?${params.toString()}`,
+  );
+}
+
+export async function getOverviewBalanceExpenses(
+  counterpartId: string,
+  type: string = "i_owe",
+) {
+  return apiFetch<ConstituentExpensesResponse>(
+    `/api/users/me/balances/${counterpartId}/expenses?type=${encodeURIComponent(type)}`,
+  );
+}
+
+export async function getGroupBalances(groupId: string, type: string = "borrowed") {
+  return apiFetch<BalanceBreakdownResponse>(
+    `/api/groups/${groupId}/balances?type=${encodeURIComponent(type)}`,
+  );
+}
+
+export async function getGroupBalanceExpenses(
+  groupId: string,
+  memberId: string,
+  type: string = "borrowed",
+) {
+  return apiFetch<ConstituentExpensesResponse>(
+    `/api/groups/${groupId}/balances/${memberId}/expenses?type=${encodeURIComponent(type)}`,
+  );
+}
+
+// --- Voice Expense Parsing ---
+
+export interface VoiceCandidate {
+  id: string;
+  name: string;
+  username?: string | null;
+}
+
+export interface ParseVoiceRequest {
+  text?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  language?: "en-IN" | "hi-IN" | "auto";
+  context: {
+    currentUserId: string;
+    currentUserName: string;
+    isGroup: boolean;
+    groupId?: string;
+    groupName?: string;
+    candidates: VoiceCandidate[];
+  };
+}
+
+export interface ResolvedVoiceExpense {
+  name: string;
+  amount: number;
+  description: string;
+  payerId: string;
+  participantIds: string[];
+  isAllParticipants: boolean;
+  tags: string[];
+}
+
+export interface ParseVoiceResponse {
+  isResolved: boolean;
+  expense?: ResolvedVoiceExpense;
+  error?: string;
+}
+
+export async function parseVoiceExpense(payload: ParseVoiceRequest) {
+  return apiFetch<ParseVoiceResponse>("/api/expenses/parse-voice", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function transcribeLiveAudio(payload: {
+  audioBase64: string;
+  audioMimeType?: string;
+  language?: "en-IN" | "hi-IN" | "auto";
+}): Promise<{ text: string }> {
+  return apiFetch<{ text: string }>("/api/expenses/transcribe-live", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+
+

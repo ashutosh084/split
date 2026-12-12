@@ -1,3 +1,52 @@
-**\node_modules
-node_modules
-backend\wrangler.toml
+# Dependencies
+node_modules/
+**/node_modules/
+.pnp
+.pnp.js
+
+# Next.js build & export outputs
+frontend/.next/
+frontend/out/
+.next/
+out/
+build/
+dist/
+
+# Cloudflare / Wrangler
+.wrangler/
+**/.wrangler/
+.dev.vars
+**/.dev.vars
+
+# Local environment & secret files
+.env
+.env*.local
+.env.local
+.env.development
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Backups & Database dumps
+backend/backups/
+backups/
+*.sql.bak
+cookies.txt
+
+# TypeScript
+*.tsbuildinfo
+
+# Logs & Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.log
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

@@ -8,7 +8,13 @@
     "dev:frontend": "cd frontend && npm run dev",
     "build:backend": "cd backend && npm run deploy",
     "build:frontend": "cd frontend && npm run build",
+    "deploy:backend": "cd backend && npm run deploy",
+    "deploy:frontend": "cd frontend && npm run build && npx wrangler pages deploy out --project-name=split",
+    "deploy:all": "npm run deploy:backend && npm run deploy:frontend",
     "db:setup": "cd backend && npm run db:local",
+    "db:reset:local": "cd backend && npm run db:reset:local",
+    "db:migrate:local": "cd backend && npm run db:migrate:local",
+    "db:migrate:remote": "cd backend && npm run db:migrate:remote",
     "db:setup:remote": "cd backend && npm run db:remote",
     "install:all": "cd backend && npm install && cd ../frontend && npm install"
   },

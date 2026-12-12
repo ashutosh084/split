@@ -4,6 +4,11 @@ import { zValidator } from "@hono/zod-validator";
 import type { Bindings, Variables } from "../types";
 import { authRequired } from "../middleware/auth";
 import { uuid, now } from "../utils/helpers";
+import {
+  sendFriendRequestNotification,
+  sendFriendAcceptedNotification,
+  sendFriendRejectedNotification,
+} from "../utils/email-notifications";
 
 const addFriendSchema = z.object({
   friendEmail: z.string().email(),
@@ -76,6 +81,21 @@ friendRoutes.post("/", zValidator("json", addFriendSchema), async (c) => {
         .prepare("INSERT INTO Friends (user_id_1, user_id_2) VALUES (?, ?)")
         .bind(currentUser.userId, target.id)
         .run();
+
+      c.executionCtx?.waitUntil
+        ? c.executionCtx.waitUntil(
+            sendFriendAcceptedNotification(db, c.env, {
+              originalSenderUserId: existingRequest.from_user_id,
+              accepterUserId: currentUser.userId,
+            }),
+          )
+        : sendFriendAcceptedNotification(db, c.env, {
+            originalSenderUserId: existingRequest.from_user_id,
+            accepterUserId: currentUser.userId,
+          }).catch((err) =>
+            console.error("[EMAIL] Mutual friend accept dispatch error:", err),
+          );
+
       return c.json(
         {
           message: "Friend request accepted — you both sent requests!",
@@ -99,6 +119,22 @@ friendRoutes.post("/", zValidator("json", addFriendSchema), async (c) => {
     )
     .bind(requestId, currentUser.userId, target.id, now())
     .run();
+
+  c.executionCtx?.waitUntil
+    ? c.executionCtx.waitUntil(
+        sendFriendRequestNotification(db, c.env, {
+          toName: target.name,
+          toEmail: target.email,
+          fromUserId: currentUser.userId,
+        }),
+      )
+    : sendFriendRequestNotification(db, c.env, {
+        toName: target.name,
+        toEmail: target.email,
+        fromUserId: currentUser.userId,
+      }).catch((err) =>
+        console.error("[EMAIL] Friend request dispatch error:", err),
+      );
 
   return c.json(
     {
@@ -222,6 +258,20 @@ friendRoutes.post("/requests/:id/accept", async (c) => {
     .bind(requestId)
     .run();
 
+  c.executionCtx?.waitUntil
+    ? c.executionCtx.waitUntil(
+        sendFriendAcceptedNotification(db, c.env, {
+          originalSenderUserId: req.from_user_id,
+          accepterUserId: currentUser.userId,
+        }),
+      )
+    : sendFriendAcceptedNotification(db, c.env, {
+        originalSenderUserId: req.from_user_id,
+        accepterUserId: currentUser.userId,
+      }).catch((err) =>
+        console.error("[EMAIL] Friend accepted dispatch error:", err),
+      );
+
   return c.json({ message: "Friend request accepted" });
 });
 
@@ -260,6 +310,20 @@ friendRoutes.post("/requests/:id/reject", async (c) => {
     .prepare("UPDATE FriendRequests SET status = 'rejected' WHERE id = ?")
     .bind(requestId)
     .run();
+
+  c.executionCtx?.waitUntil
+    ? c.executionCtx.waitUntil(
+        sendFriendRejectedNotification(db, c.env, {
+          originalSenderUserId: req.from_user_id,
+          rejecterUserId: currentUser.userId,
+        }),
+      )
+    : sendFriendRejectedNotification(db, c.env, {
+        originalSenderUserId: req.from_user_id,
+        rejecterUserId: currentUser.userId,
+      }).catch((err) =>
+        console.error("[EMAIL] Friend reject dispatch error:", err),
+      );
 
   return c.json({ message: "Friend request rejected" });
 });

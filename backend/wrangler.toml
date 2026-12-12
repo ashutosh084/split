@@ -9,5 +9,11 @@ database_name = "split-db"
 database_id = "e6192c2e-51a9-4e6f-8067-920e82f65341"
 
 [vars]
-JWT_SECRET = "ec84cea356361e82c91bdbdaf2d423803bb502cc1d6a673ec5d6abb14d1202e6"
 CORS_ORIGIN = "https://split.asphome.in"
+GOOGLE_CLIENT_ID = "1081097707442-tp8gf8vtg56smmhqmpvh7f4t1inibv9h.apps.googleusercontent.com"
+GOOGLE_REDIRECT_URI = "https://split-api.aspkingas.workers.dev/api/oauth/google/callback"
+ZEPTOMAIL_FROM_ADDRESS = "split@asphome.in"
+ZEPTOMAIL_API_URL = "https://cpaas.zoho.in/v1.1/email"
+# Production secrets (JWT_SECRET, GEMINI_API_KEY, GOOGLE_CLIENT_SECRET, ZEPTOMAIL_API_KEY, THIRD_PARTY_API_KEY)
+# must be set via `npx wrangler secret put <KEY>` — never commit them here.
+# For local development, copy `.dev.vars.example` to `.dev.vars` (gitignored).

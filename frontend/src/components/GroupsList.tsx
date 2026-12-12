@@ -1,6 +1,8 @@
 "use client";
 
 import type { Group } from "@/lib/api";
+import { useTheme } from "./ThemeProvider";
+import { formatLabel } from "@/lib/themes";
 
 interface Props {
   groups: Group[];
@@ -14,6 +16,7 @@ function fmt(n: number | null | undefined): string {
 }
 
 export function GroupsList({ groups, loading, onSelectGroup }: Props) {
+  const { theme } = useTheme();
   if (loading) {
     return (
       <div className="flex justify-center py-16">
@@ -25,7 +28,7 @@ export function GroupsList({ groups, loading, onSelectGroup }: Props) {
   return (
     <div className="space-y-3">
       <h3 className="text-[11px] uppercase tracking-[0.25em] text-tac-muted font-mono">
-        [ Your Groups ]
+        {formatLabel("[ Your Groups ]", theme)}
       </h3>
 
       {groups.length === 0 ? (
@@ -59,18 +62,18 @@ export function GroupsList({ groups, loading, onSelectGroup }: Props) {
                   (group.netBalance ?? 0) > 0
                     ? "text-tac-accent"
                     : (group.netBalance ?? 0) < 0
-                      ? "text-amber-400"
+                      ? "text-red-400"
                       : "text-tac-dim"
                 }`}
               >
                 {(group.netBalance ?? 0) > 0
-                  ? `[ YOU LENT ${fmt(group.netBalance)} ]`
+                  ? `YOU LENT ${fmt(group.netBalance)}`
                   : (group.netBalance ?? 0) < 0
-                    ? `[ YOU OWE ${fmt(Math.abs(group.netBalance ?? 0))} ]`
-                    : "[ SETTLED UP ]"}
+                    ? `YOU OWE ${fmt(Math.abs(group.netBalance ?? 0))}`
+                    : "SETTLED UP"}
               </p>
               <p className="text-[10px] text-tac-dim mt-2 font-mono uppercase tracking-wider">
-                [ OPEN GROUP ]
+                {formatLabel("[ OPEN GROUP ]", theme)}
               </p>
             </button>
           ))}

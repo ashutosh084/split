@@ -18,6 +18,8 @@ interface Props {
   friends: Friend[];
   splits: SplitDraft[];
   splitMode: "equal" | "custom";
+  payerId: string;
+  onSelectPayer: (userId: string) => void;
   onToggleFriend: (friend: Friend) => void;
   onAmountChange: (userId: string, value: string) => void;
   onModeToggle: (mode: "equal" | "custom") => void;
@@ -25,7 +27,7 @@ interface Props {
 
 /**
  * Split selection editor: mode toggle (equal/custom), per-person amounts,
- * and the "add people" friend picker.
+ * payer indicator, and the "add people" friend picker.
  */
 export function SplitsEditor({
   currentUserId,
@@ -34,6 +36,8 @@ export function SplitsEditor({
   friends,
   splits,
   splitMode,
+  payerId,
+  onSelectPayer,
   onToggleFriend,
   onAmountChange,
   onModeToggle,
@@ -86,6 +90,8 @@ export function SplitsEditor({
           splitMode={splitMode}
           isSelf
           isSelected={selectedIds.has(currentUserId)}
+          isPayer={payerId === currentUserId}
+          onSelectPayer={() => onSelectPayer(currentUserId)}
           onToggle={() =>
             onToggleFriend({
               id: currentUserId,
@@ -111,6 +117,8 @@ export function SplitsEditor({
                 splitMode={splitMode}
                 isSelf={false}
                 isSelected
+                isPayer={payerId === split.userId}
+                onSelectPayer={() => onSelectPayer(split.userId)}
                 onToggle={() =>
                   onToggleFriend({
                     id: split.userId,

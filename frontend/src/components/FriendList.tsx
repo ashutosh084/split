@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import type { Friend, FriendRequest } from "@/lib/api";
 import {
   getIncomingFriendRequests,
@@ -13,17 +13,19 @@ import {
 interface Props {
   friends: Friend[];
   onChanged: () => void;
+  refreshSignal?: number;
 }
 
-export function FriendList({ friends, onChanged }: Props) {
+export function FriendList({ friends, onChanged, refreshSignal = 0 }: Props) {
   const [incoming, setIncoming] = useState<FriendRequest[]>([]);
   const [outgoing, setOutgoing] = useState<FriendRequest[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
 
   useEffect(() => {
     loadRequests();
-  }, []);
+  }, [refreshSignal]);
 
   const loadRequests = async () => {
     try {
@@ -153,35 +155,75 @@ export function FriendList({ friends, onChanged }: Props) {
       )}
 
       {/* Friends list */}
-      <h3 className="text-[11px] uppercase tracking-[0.25em] text-tac-muted font-mono border-b border-tac-border pb-2">
-        [ Friends ({friends.length}) ]
-      </h3>
-      {friends.length === 0 && !hasRequests ? (
-        <div className="card-tactical text-center text-tac-dim py-8 font-mono text-xs uppercase tracking-wider">
-          No friends yet. Send a friend request to get started!
-        </div>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {friends.map((friend) => (
-            <div
-              key={friend.id}
-              className="card-tactical flex items-center gap-3"
-            >
-              <div className="h-10 w-10 bg-tac-border flex items-center justify-center text-tac-accent font-mono font-bold text-sm border border-tac-border">
-                {friend.name.charAt(0).toUpperCase()}
-              </div>
-              <div>
-                <p className="font-mono text-xs text-tac-primary">
-                  {friend.name}
-                </p>
-                <p className="text-[10px] text-tac-dim font-mono">
-                  {friend.email}
-                </p>
-              </div>
+      {(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const filteredFriends = q
+          ? friends.filter(
+              (f) =>
+                f.name.toLowerCase().includes(q) ||
+                f.email.toLowerCase().includes(q) ||
+                (f.username && f.username.toLowerCase().includes(q)),
+            )
+          : friends;
+
+        return (
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-tac-border pb-2">
+              <h3 className="text-[11px] uppercase tracking-[0.25em] text-tac-muted font-mono">
+                [ Friends ({filteredFriends.length}
+                {q ? ` of ${friends.length}` : ""}) ]
+              </h3>
+              {friends.length > 0 && (
+                <div className="w-full sm:w-64">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="SEARCH BY NAME, EMAIL, USERNAME..."
+                    className="input-tactical w-full text-xs py-1"
+                  />
+                </div>
+              )}
             </div>
-          ))}
-        </div>
-      )}
+
+            {friends.length === 0 && !hasRequests ? (
+              <div className="card-tactical text-center text-tac-dim py-8 font-mono text-xs uppercase tracking-wider">
+                No friends yet. Send a friend request to get started!
+              </div>
+            ) : filteredFriends.length === 0 ? (
+              <div className="card-tactical text-center text-tac-dim py-6 font-mono text-xs uppercase tracking-wider">
+                No friends matching "{searchQuery.toUpperCase()}"
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {filteredFriends.map((friend) => (
+                  <div
+                    key={friend.id}
+                    className="card-tactical flex items-center gap-3"
+                  >
+                    <div className="h-10 w-10 bg-tac-border flex items-center justify-center text-tac-accent font-mono font-bold text-sm border border-tac-border shrink-0">
+                      {friend.name.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs text-tac-primary truncate">
+                        {friend.name}
+                      </p>
+                      {friend.username && (
+                        <p className="text-[10px] text-tac-dim font-mono truncate">
+                          @{friend.username}
+                        </p>
+                      )}
+                      <p className="text-[10px] text-tac-dim font-mono truncate">
+                        {friend.email}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

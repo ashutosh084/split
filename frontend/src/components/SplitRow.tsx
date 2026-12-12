@@ -7,7 +7,9 @@ interface Props {
   splitMode: "equal" | "custom";
   isSelf: boolean;
   isSelected: boolean;
+  isPayer: boolean;
   onToggle: () => void;
+  onSelectPayer: () => void;
   onAmountChange: (value: string) => void;
 }
 
@@ -15,6 +17,7 @@ interface Props {
  * Single split participant row.
  * - Self row: always visible with checkbox + "(you)"; amount shown only when selected.
  * - Friend row: shown only when selected, with "✕" to remove.
+ * - Payer selector: tactical button to designate this user as the one who paid.
  */
 export function SplitRow({
   userId,
@@ -23,7 +26,9 @@ export function SplitRow({
   splitMode,
   isSelf,
   isSelected,
+  isPayer,
   onToggle,
+  onSelectPayer,
   onAmountChange,
 }: Props) {
   return (
@@ -40,7 +45,7 @@ export function SplitRow({
             onChange={onToggle}
             className="rounded accent-tac-accent"
           />
-          <span className="text-xs flex-1 font-mono">
+          <span className="text-xs flex-1 font-mono truncate">
             {userName}{" "}
             <span className="text-[10px] text-tac-accent font-mono ml-1">
               (you)
@@ -55,6 +60,30 @@ export function SplitRow({
           <span className="text-xs flex-1 font-mono truncate">{userName}</span>
         </>
       )}
+
+      {/* Custom Tactical Payer Selector */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectPayer();
+        }}
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[9px] uppercase tracking-wider font-mono border rounded transition-all duration-150 select-none ${
+          isPayer
+            ? "bg-tac-accent/20 border-tac-accent text-tac-accent font-bold shadow-[0_0_8px_rgb(var(--tac-accent)/0.25)]"
+            : "bg-tac-bg/60 border-tac-border/80 text-tac-dim hover:text-tac-primary hover:border-tac-border hover:bg-tac-surface"
+        }`}
+        title={isPayer ? "This user paid the expense" : "Click to set as payer"}
+      >
+        <span
+          className={`inline-block w-2 h-2 rounded-full border transition-all ${
+            isPayer
+              ? "bg-tac-accent border-tac-accent shadow-[0_0_4px_rgb(var(--tac-accent))]"
+              : "border-tac-dim/60 bg-transparent"
+          }`}
+        />
+        <span>{isPayer ? "PAID BY" : "PAYER"}</span>
+      </button>
 
       {isSelected && (
         <input

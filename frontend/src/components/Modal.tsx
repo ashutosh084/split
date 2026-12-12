@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect } from "react";
+import { useTheme } from "./ThemeProvider";
+import { formatLabel } from "@/lib/themes";
 
 interface ModalProps {
   title: string;
@@ -8,13 +10,23 @@ interface ModalProps {
   children: React.ReactNode;
   /** Anchored content rendered below the scrollable body (e.g. submit button). */
   footer?: React.ReactNode;
+  maxWidth?: string;
+  maxHeight?: string;
 }
 
 /**
  * Full-screen modal window that overlays the page.
  * Locks body scroll while open and closes on Escape or backdrop click.
  */
-export function Modal({ title, onClose, children, footer }: ModalProps) {
+export function Modal({
+  title,
+  onClose,
+  children,
+  footer,
+  maxWidth = "max-w-lg",
+  maxHeight = "max-h-[90vh] sm:max-h-[85vh]",
+}: ModalProps) {
+  const { theme } = useTheme();
   // Lock body scroll while the modal is open so only the window scrolls
   useEffect(() => {
     const original = document.body.style.overflow;
@@ -35,37 +47,42 @@ export function Modal({ title, onClose, children, footer }: ModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/70" onClick={onClose} />
+      <div
+        className="fixed inset-0 bg-black/80 backdrop-blur-sm"
+        onClick={onClose}
+      />
 
       {/* Window */}
-      <div className="relative w-full sm:max-w-lg max-h-[92vh] flex flex-col bg-tac-surface border border-tac-border shadow-2xl">
+      <div
+        className={`relative w-full ${maxWidth} ${maxHeight} flex flex-col bg-tac-surface border border-tac-border shadow-2xl z-10 my-auto overflow-hidden rounded-[var(--radius-card)]`}
+      >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-tac-border shrink-0">
-          <h3 className="text-[11px] uppercase tracking-[0.25em] text-tac-muted font-mono">
-            {title}
+        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 sm:py-3 border-b border-tac-border shrink-0 gap-3">
+          <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-tac-primary font-mono truncate min-w-0 pr-1">
+            {formatLabel(title, theme)}
           </h3>
           <button
             onClick={onClose}
-            className="btn-tactical-ghost text-[10px] px-2 py-1"
+            className="btn-tactical-ghost text-[10px] sm:text-[11px] px-2.5 py-1 font-bold shrink-0"
             aria-label="Close"
           >
-            [ CLOSE ]
+            {theme === "material-you" ? "Close" : "[ CLOSE ]"}
           </button>
         </div>
 
         {/* Scrollable content */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4">
           {children}
         </div>
 
         {/* Anchored footer */}
         {footer && (
-          <div className="px-5 py-3 border-t border-tac-border shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-t border-tac-border shrink-0">
             {footer}
           </div>
         )}

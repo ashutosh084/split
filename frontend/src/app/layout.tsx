@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { ThemeProvider } from "@/components/ThemeProvider";
 
 const SITE_NAME = "Split";
 const SITE_TITLE = "Split — Expense Manager";
@@ -42,8 +43,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen">{children}</body>
+    <html lang="en" data-theme="tactical" data-palette="phosphor-green">
+      <body className="min-h-screen"><ThemeProvider>{children}</ThemeProvider></body>
     </html>
   );
 }

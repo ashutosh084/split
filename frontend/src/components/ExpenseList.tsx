@@ -1,22 +1,54 @@
 "use client";
 
-import type { Expense } from "@/lib/api";
-import { requestSettleExpense, approveSettlement, getExpense } from "@/lib/api";
+import type { Expense, Group } from "@/lib/api";
+import {
+  requestSettleExpense,
+  approveSettlement,
+  getExpense,
+  assignExpenseToGroup,
+  deleteExpense,
+  isTransferExpense,
+} from "@/lib/api";
 import { useState } from "react";
+import { ArrowLeftRight } from "lucide-react";
 
 interface Props {
   expenses: Expense[];
+  groups?: Group[];
   currentUserId: string;
   onSettled: () => void;
+  isAdmin?: boolean;
 }
 
-export function ExpenseList({ expenses, currentUserId, onSettled }: Props) {
+export function ExpenseList({
+  expenses,
+  groups,
+  currentUserId,
+  onSettled,
+  isAdmin,
+}: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Expense | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [settling, setSettling] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+  const [assignGroupId, setAssignGroupId] = useState<string>("");
+  const [assigningId, setAssigningId] = useState<string | null>(null);
+  const [assignError, setAssignError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
 
   const handleExpand = async (id: string) => {
+    setConfirmDeleteId(null);
+    setDeleteError(null);
+    setAssignGroupId("");
+    setAssignError(null);
     if (expandedId === id) {
       setExpandedId(null);
       setDetail(null);
@@ -64,6 +96,48 @@ export function ExpenseList({ expenses, currentUserId, onSettled }: Props) {
     }
   };
 
+  const handleAssignGroup = async (expenseId: string, targetGroupId: string) => {
+    if (!targetGroupId) return;
+    setAssigningId(expenseId);
+    setAssignError(null);
+    try {
+      await assignExpenseToGroup(expenseId, targetGroupId);
+      const updated = await getExpense(expenseId);
+      setDetail(updated);
+      setAssignGroupId("");
+      onSettled();
+    } catch (err) {
+      setAssignError({
+        id: expenseId,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Failed to assign expense to group",
+      });
+    } finally {
+      setAssigningId(null);
+    }
+  };
+
+  const handleDeleteExpense = async (expenseId: string) => {
+    setDeletingId(expenseId);
+    setDeleteError(null);
+    try {
+      await deleteExpense(expenseId);
+      setConfirmDeleteId(null);
+      setExpandedId(null);
+      setDetail(null);
+      onSettled();
+    } catch (err) {
+      setDeleteError({
+        id: expenseId,
+        message: err instanceof Error ? err.message : "Failed to delete expense",
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   if (expenses.length === 0) {
     return (
       <div className="card-tactical text-center text-tac-dim py-8 font-mono text-xs uppercase tracking-wider">
@@ -79,25 +153,37 @@ export function ExpenseList({ expenses, currentUserId, onSettled }: Props) {
       </h3>
       {expenses.map((expense) => {
         const isPayer = expense.payer_id === currentUserId;
+        const isTransfer = isTransferExpense(expense);
         return (
           <div
             key={expense.id}
-            className="card-tactical hover:border-tac-border-active transition-colors"
+            className="card-tactical hover:border-tac-border-active transition-colors group"
           >
             <div
               className="flex items-center justify-between cursor-pointer"
               onClick={() => handleExpand(expense.id)}
             >
               <div className="flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h4 className="font-mono text-sm text-tac-primary">
                     {expense.name}
                   </h4>
+                  {isTransfer && (
+                    <span className="badge-tactical-green inline-flex items-center gap-1">
+                      <ArrowLeftRight className="w-2.5 h-2.5" />
+                      TRANSFER
+                    </span>
+                  )}
                   {isPayer && (
                     <span className="badge-tactical-green">PAID</span>
                   )}
+                  {expense.group_name && (
+                    <span className="badge-tactical-green">
+                      GROUP: {expense.group_name}
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-tac-dim mt-0.5 font-mono">
+                <p className="text-xs text-tac-muted mt-0.5 font-mono">
                   Paid by {expense.payer_name} •{" "}
                   {new Date(expense.created_at * 1000).toLocaleString([], {
                     dateStyle: "medium",
@@ -109,7 +195,7 @@ export function ExpenseList({ expenses, currentUserId, onSettled }: Props) {
                 <p className="font-mono font-bold text-tac-accent">
                   ₹{expense.amount.toFixed(2)}
                 </p>
-                <p className="text-[10px] text-tac-dim font-mono">
+                <p className="text-[11px] text-tac-primary font-bold font-mono group-hover:text-tac-accent transition-colors">
                   {expandedId === expense.id && loadingDetail
                     ? "[ LOADING... ]"
                     : expandedId === expense.id
@@ -212,6 +298,129 @@ export function ExpenseList({ expenses, currentUserId, onSettled }: Props) {
                     </tbody>
                   </table>
                 </div>
+
+                {/* Creator / Admin Actions */}
+                {((detail.created_by ?? detail.payer_id) === currentUserId ||
+                  isAdmin) && (
+                  <div className="mt-4 pt-3 border-t border-tac-border">
+                    {assignError && assignError.id === expense.id && (
+                      <div className="alert-tactical-error text-[11px] font-mono py-1 px-2 mb-2">
+                        {assignError.message}
+                      </div>
+                    )}
+                    {!detail.group_id && groups && (() => {
+                      const participantIds = Array.from(
+                        new Set([
+                          detail.payer_id,
+                          ...(detail.splits || []).map((s) => s.user_id),
+                        ]),
+                      );
+                      const eligibleGroups = groups.filter((g) =>
+                        participantIds.every((uid) =>
+                          g.memberIds?.includes(uid),
+                        ),
+                      );
+                      return (
+                        <div
+                          className="mb-3 pb-3 border-b border-tac-border/60 flex flex-col sm:flex-row sm:items-center gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[10px] text-tac-muted font-mono uppercase tracking-wider shrink-0">
+                            [ Assign Group ]
+                          </span>
+                          {eligibleGroups.length === 0 ? (
+                            <span className="text-[10px] text-tac-dim font-mono">
+                              No eligible groups (all participants must be group members)
+                            </span>
+                          ) : (
+                            <div className="flex flex-1 items-center gap-2">
+                              <select
+                                className="input-tactical text-xs py-1 flex-1"
+                                value={assignGroupId}
+                                onChange={(e) => setAssignGroupId(e.target.value)}
+                                disabled={assigningId === expense.id}
+                              >
+                                <option value="">[ SELECT GROUP ]</option>
+                                {eligibleGroups.map((g) => (
+                                  <option key={g.id} value={g.id}>
+                                    {g.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={
+                                  !assignGroupId || assigningId === expense.id
+                                }
+                                onClick={() =>
+                                  handleAssignGroup(expense.id, assignGroupId)
+                                }
+                                className="btn-tactical-primary text-[10px] py-1 px-3 shrink-0"
+                              >
+                                {assigningId === expense.id
+                                  ? "[ ASSIGNING... ]"
+                                  : "[ ASSIGN ]"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {deleteError && deleteError.id === expense.id && (
+                      <div className="alert-tactical-error text-[11px] font-mono py-1 px-2 mb-2">
+                        {deleteError.message}
+                      </div>
+                    )}
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <span className="text-[10px] text-tac-dim font-mono uppercase tracking-wider">
+                        [ Action ] Creator Options
+                      </span>
+                      {confirmDeleteId !== expense.id ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteError(null);
+                            setConfirmDeleteId(expense.id);
+                          }}
+                          className="btn-tactical-danger text-[10px] py-1 px-3 self-start sm:self-auto"
+                        >
+                          [ DELETE EXPENSE ]
+                        </button>
+                      ) : (
+                        <div
+                          className="flex flex-wrap items-center gap-2 bg-red-950/40 border border-red-900/60 p-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[11px] text-red-300 font-mono">
+                            Permanently delete & revert balances?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={deletingId === expense.id}
+                            onClick={() => handleDeleteExpense(expense.id)}
+                            className="btn-tactical-danger text-[10px] py-0.5 px-2 font-bold"
+                          >
+                            {deletingId === expense.id
+                              ? "[ DELETING... ]"
+                              : "[ YES, DELETE ]"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === expense.id}
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              setDeleteError(null);
+                            }}
+                            className="btn-tactical-ghost text-[10px] py-0.5 px-2"
+                          >
+                            [ CANCEL ]
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

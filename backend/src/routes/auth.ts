@@ -4,6 +4,7 @@ import { zValidator } from "@hono/zod-validator";
 import type { Bindings, Variables } from "../types";
 import { uuid } from "../utils/helpers";
 import { createJwt } from "../utils/jwt";
+import { sendWelcomeNotification } from "../utils/email-notifications";
 
 // --- Schemas ---
 
@@ -85,7 +86,7 @@ authRoutes.post("/register", zValidator("json", registerSchema), async (c) => {
 
   await db
     .prepare(
-      "INSERT INTO Users (id, email, password_hash, name, username, is_approved, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO Users (id, email, password_hash, name, username, is_approved, is_admin, is_blocked) VALUES (?, ?, ?, ?, ?, 1, ?, 0)",
     )
     .bind(
       id,
@@ -94,15 +95,20 @@ authRoutes.post("/register", zValidator("json", registerSchema), async (c) => {
       name,
       username,
       isFirstUser ? 1 : 0,
-      isFirstUser ? 1 : 0,
     )
     .run();
+
+  c.executionCtx?.waitUntil
+    ? c.executionCtx.waitUntil(sendWelcomeNotification(c.env, { name, email }))
+    : sendWelcomeNotification(c.env, { name, email }).catch((err) =>
+        console.error("[EMAIL] Welcome dispatch error:", err),
+      );
 
   return c.json(
     {
       message: isFirstUser
         ? "Admin account created. You may now log in."
-        : "Registration successful. Await admin approval.",
+        : "Registration successful. You may now log in.",
     },
     201,
   );
@@ -110,7 +116,7 @@ authRoutes.post("/register", zValidator("json", registerSchema), async (c) => {
 
 /**
  * POST /api/auth/login
- * Rejects if is_approved == 0. Returns a Set-Cookie with JWT if approved.
+ * Rejects if is_blocked == 1. Returns a Set-Cookie with JWT.
  */
 authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
   const { identifier, password } = c.req.valid("json");
@@ -118,7 +124,7 @@ authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
 
   const user = await db
     .prepare(
-      "SELECT id, email, password_hash, name, username, is_approved, is_admin FROM Users WHERE email = ? OR username = ?",
+      "SELECT id, email, password_hash, name, username, is_admin, is_blocked, theme, color_palette FROM Users WHERE LOWER(email) = LOWER(?) OR username = ?",
     )
     .bind(identifier, identifier)
     .first<{
@@ -127,12 +133,31 @@ authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
       password_hash: string;
       name: string;
       username: string;
-      is_approved: number;
       is_admin: number;
+      is_blocked: number;
+      theme: string | null;
+      color_palette: string | null;
     }>();
 
   if (!user) {
     return c.json({ error: "Invalid credentials" }, 401);
+  }
+
+  if (user.is_blocked) {
+    return c.json(
+      { error: "Your account has been blocked by an administrator." },
+      403,
+    );
+  }
+
+  if (user.password_hash === "OAUTH_ONLY_NO_PASSWORD") {
+    return c.json(
+      {
+        error:
+          "This account uses Google Sign-In. Please sign in with Google.",
+      },
+      400,
+    );
   }
 
   const passwordHash = await hashPassword(password);
@@ -140,20 +165,20 @@ authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
     return c.json({ error: "Invalid credentials" }, 401);
   }
 
-  if (!user.is_approved) {
-    return c.json({ error: "Account pending admin approval" }, 403);
-  }
-
   const token = await createJwt(
     { userId: user.id, email: user.email, isAdmin: user.is_admin },
     c.env.JWT_SECRET,
   );
 
-  // Set JWT as HTTP-only cookie
-  c.header(
-    "Set-Cookie",
-    `auth_token=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400`,
-  );
+  const isHttps =
+    c.req.url.startsWith("https://") ||
+    c.env.CORS_ORIGIN?.startsWith("https://");
+  const cookieFlags = isHttps
+    ? "HttpOnly; Secure; SameSite=None; Path=/; Max-Age=86400"
+    : "HttpOnly; SameSite=Lax; Path=/; Max-Age=86400";
+
+  // Set JWT cookie
+  c.header("Set-Cookie", `auth_token=${token}; ${cookieFlags}`);
 
   return c.json({
     message: "Login successful",
@@ -163,6 +188,8 @@ authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
       name: user.name,
       username: user.username,
       isAdmin: !!user.is_admin,
+      theme: user.theme ?? null,
+      colorPalette: user.color_palette ?? null,
     },
     token, // also return token for Authorization header usage
   });
@@ -173,10 +200,14 @@ authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
  * Clears the auth cookie.
  */
 authRoutes.post("/logout", (c) => {
-  c.header(
-    "Set-Cookie",
-    "auth_token=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0",
-  );
+  const isHttps =
+    c.req.url.startsWith("https://") ||
+    c.env.CORS_ORIGIN?.startsWith("https://");
+  const cookieFlags = isHttps
+    ? "HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0"
+    : "HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+
+  c.header("Set-Cookie", `auth_token=; ${cookieFlags}`);
   return c.json({ message: "Logged out" });
 });
 
@@ -194,14 +225,37 @@ authRoutes.get("/me", async (c) => {
   const db = c.env.DB;
   const user = await db
     .prepare(
-      "SELECT id, email, name, username, is_admin FROM Users WHERE id = ?",
+      "SELECT id, email, name, username, is_admin, is_blocked, theme, color_palette FROM Users WHERE id = ?",
     )
     .bind(payload.userId)
-    .first();
+    .first<{
+      id: string;
+      email: string;
+      name: string;
+      username: string;
+      is_admin: number;
+      is_blocked: number;
+      theme: string | null;
+      color_palette: string | null;
+    }>();
 
   if (!user) {
     return c.json({ error: "User not found" }, 404);
   }
 
-  return c.json({ user });
+  if (user.is_blocked) {
+    return c.json({ error: "Account blocked" }, 403);
+  }
+
+  return c.json({
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      username: user.username,
+      isAdmin: !!user.is_admin,
+      theme: user.theme ?? null,
+      colorPalette: user.color_palette ?? null,
+    },
+  });
 });

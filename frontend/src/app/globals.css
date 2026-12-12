@@ -1,53 +1,165 @@
-@import url("https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Share+Tech+Mono&display=swap");
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* ── Color Palettes (space-separated RGB channels for Tailwind opacity support) ── */
+:root,
+[data-palette="phosphor-green"] {
+  --tac-bg: 9 18 8;
+  --tac-surface: 13 31 13;
+  --tac-surface-alt: 10 24 10;
+  --tac-border: 26 58 26;
+  --tac-border-active: 45 90 45;
+  --tac-primary: 132 204 116;
+  --tac-accent: 74 222 128;
+  --tac-bright: 163 230 53;
+  --tac-muted: 126 169 126;
+  --tac-dim: 78 126 78;
+}
+
+[data-palette="amber-crt"] {
+  --tac-bg: 18 13 5;
+  --tac-surface: 28 20 8;
+  --tac-surface-alt: 22 16 6;
+  --tac-border: 66 46 16;
+  --tac-border-active: 108 74 24;
+  --tac-primary: 245 158 11;
+  --tac-accent: 251 191 36;
+  --tac-bright: 253 230 138;
+  --tac-muted: 204 166 102;
+  --tac-dim: 138 106 54;
+}
+
+[data-palette="cyber-cyan"] {
+  --tac-bg: 6 17 23;
+  --tac-surface: 11 28 36;
+  --tac-surface-alt: 8 22 29;
+  --tac-border: 20 56 72;
+  --tac-border-active: 32 92 118;
+  --tac-primary: 56 189 248;
+  --tac-accent: 34 211 238;
+  --tac-bright: 103 232 249;
+  --tac-muted: 125 182 204;
+  --tac-dim: 70 118 138;
+}
+
+[data-palette="royal-violet"] {
+  --tac-bg: 13 8 22;
+  --tac-surface: 22 14 36;
+  --tac-surface-alt: 17 11 28;
+  --tac-border: 48 30 78;
+  --tac-border-active: 78 48 126;
+  --tac-primary: 192 132 252;
+  --tac-accent: 167 139 250;
+  --tac-bright: 221 214 254;
+  --tac-muted: 170 148 212;
+  --tac-dim: 112 92 152;
+}
+
+[data-palette="cobalt-blue"] {
+  --tac-bg: 6 13 24;
+  --tac-surface: 12 23 41;
+  --tac-surface-alt: 9 18 32;
+  --tac-border: 24 46 82;
+  --tac-border-active: 39 76 134;
+  --tac-primary: 147 197 253;
+  --tac-accent: 96 165 250;
+  --tac-bright: 191 219 254;
+  --tac-muted: 134 166 214;
+  --tac-dim: 78 106 150;
+}
+
+/* ── Themes (Shape, Typography, Elevation) ── */
+:root,
+[data-theme="tactical"] {
+  --font-ui: "Share Tech Mono", monospace;
+  --scanline-alpha: 0.012;
+  --radius-card: 0px;
+  --radius-btn: 0px;
+  --radius-input: 0px;
+  --radius-badge: 0px;
+  --radius-tab: 0px;
+  --radius-row: 0px;
+  --card-shadow: inset 0 0 20px rgb(var(--tac-accent) / 0.02);
+  --btn-transform: uppercase;
+  --btn-tracking: 0.15em;
+  --btn-weight: 400;
+  --label-transform: uppercase;
+  --label-tracking: 0.2em;
+}
+
+[data-theme="material-you"] {
+  --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --scanline-alpha: 0;
+  --radius-card: 1.25rem;
+  --radius-btn: 9999px;
+  --radius-input: 0.75rem;
+  --radius-badge: 9999px;
+  --radius-tab: 9999px;
+  --radius-row: 0.75rem;
+  --card-shadow: 0 4px 20px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.24);
+  --btn-transform: none;
+  --btn-tracking: 0.015em;
+  --btn-weight: 600;
+  --label-transform: none;
+  --label-tracking: 0.02em;
+}
+
 @layer base {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+  }
+
   body {
     @apply bg-tac-bg text-tac-primary antialiased font-mono;
     background-image: repeating-linear-gradient(
       0deg,
       transparent,
       transparent 2px,
-      rgba(132, 204, 116, 0.012) 2px,
-      rgba(132, 204, 116, 0.012) 4px
+      rgb(var(--tac-primary) / var(--scanline-alpha)) 2px,
+      rgb(var(--tac-primary) / var(--scanline-alpha)) 4px
     );
   }
 
   ::selection {
-    background: rgba(74, 222, 128, 0.25);
-    color: #a3e635;
+    background: rgb(var(--tac-accent) / 0.25);
+    color: rgb(var(--tac-bright));
   }
 
   ::-webkit-scrollbar {
     width: 6px;
   }
   ::-webkit-scrollbar-track {
-    background: #091208;
+    background: rgb(var(--tac-bg));
   }
   ::-webkit-scrollbar-thumb {
-    background: #1a3a1a;
+    background: rgb(var(--tac-border));
     border-radius: 3px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #2d5a2d;
+    background: rgb(var(--tac-border-active));
   }
 
   input[type="checkbox"] {
-    accent-color: #4ade80;
+    accent-color: rgb(var(--tac-accent));
   }
 }
 
 @layer components {
   /* ── Buttons ── */
   .btn-tactical {
-    @apply inline-flex items-center justify-center px-4 py-2 text-sm uppercase tracking-[0.15em]
+    @apply inline-flex items-center justify-center px-4 py-2 text-sm
            border font-mono select-none whitespace-nowrap
            transition-all duration-150
            focus:outline-none focus:ring-1 focus:ring-tac-accent/30
            disabled:opacity-30 disabled:cursor-not-allowed;
+    border-radius: var(--radius-btn);
+    text-transform: var(--btn-transform);
+    letter-spacing: var(--btn-tracking);
+    font-weight: var(--btn-weight);
   }
   .btn-tactical-primary {
     @apply btn-tactical
@@ -63,14 +175,27 @@
   }
   .btn-tactical-ghost {
     @apply btn-tactical
-           border-transparent bg-transparent text-tac-muted
-           hover:text-tac-primary hover:border-tac-border;
+           border-transparent bg-transparent text-tac-primary
+           hover:text-tac-accent hover:border-tac-border-active;
+  }
+
+  /* Material You button surface overrides (M3 tonal feel) */
+  [data-theme="material-you"] .btn-tactical-primary {
+    @apply bg-tac-border text-tac-bright border-tac-border-active/60
+           hover:bg-tac-border-active hover:text-tac-bright hover:border-tac-accent/60;
+  }
+  [data-theme="material-you"] .btn-tactical-ghost {
+    @apply hover:bg-tac-border/50 hover:border-transparent;
   }
 
   /* ── Cards ── */
   .card-tactical {
-    @apply bg-tac-surface border border-tac-border p-5
-           shadow-[inset_0_0_20px_rgba(74,222,128,0.02)];
+    @apply bg-tac-surface border border-tac-border p-5;
+    border-radius: var(--radius-card);
+    box-shadow: var(--card-shadow);
+  }
+  [data-theme="material-you"] .card-tactical {
+    @apply border-tac-border/70 p-6;
   }
 
   /* ── Inputs ── */
@@ -80,14 +205,20 @@
            placeholder:text-tac-dim
            focus:border-tac-accent focus:outline-none focus:ring-1 focus:ring-tac-accent/25
            transition-colors duration-150;
+    border-radius: var(--radius-input);
+  }
+  [data-theme="material-you"] .input-tactical {
+    @apply px-3.5 py-2.5 border-tac-border-active/70 focus:ring-2 focus:ring-tac-accent/30;
   }
 
   /* ── Tabs ── */
   .tab-tactical {
-    @apply inline-flex items-center justify-center min-w-max px-2 py-1.5 text-xs uppercase tracking-[0.2em] font-mono
+    @apply inline-flex items-center justify-center min-w-max px-2 py-1.5 text-xs font-mono
            border-b-2 transition-colors duration-150
            focus:outline-none whitespace-nowrap
            sm:px-4 sm:py-2.5;
+    text-transform: var(--btn-transform);
+    letter-spacing: var(--label-tracking);
   }
   .tab-tactical-active {
     @apply border-tac-accent text-tac-accent;
@@ -96,10 +227,23 @@
     @apply border-transparent text-tac-muted hover:text-tac-primary hover:border-tac-dim;
   }
 
+  [data-theme="material-you"] .tab-tactical {
+    @apply border-b-0 px-4 py-2 font-medium;
+    border-radius: var(--radius-tab);
+  }
+  [data-theme="material-you"] .tab-tactical-active {
+    @apply bg-tac-border text-tac-bright;
+  }
+  [data-theme="material-you"] .tab-tactical-inactive {
+    @apply text-tac-muted hover:bg-tac-border/40 hover:text-tac-primary;
+  }
+
   /* ── Badges / Chips ── */
   .badge-tactical {
-    @apply inline-block px-2 py-0.5 text-[10px] uppercase tracking-wider font-mono
-           border;
+    @apply inline-block px-2 py-0.5 text-[10px] font-mono border;
+    border-radius: var(--radius-badge);
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
   }
   .badge-tactical-green {
     @apply badge-tactical bg-tac-surface border-tac-border text-tac-primary;
@@ -109,6 +253,9 @@
   }
   .badge-tactical-red {
     @apply badge-tactical bg-red-950/30 border-red-800/40 text-red-400;
+  }
+  [data-theme="material-you"] .badge-tactical {
+    @apply px-2.5 py-0.5 text-[11px] font-medium;
   }
 
   /* ── Separator ── */
@@ -121,7 +268,12 @@
     @apply card-tactical flex flex-col gap-1;
   }
   .stat-label {
-    @apply text-[10px] uppercase tracking-[0.2em] text-tac-muted font-mono;
+    @apply text-[10px] text-tac-muted font-mono;
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
+  }
+  [data-theme="material-you"] .stat-label {
+    @apply text-xs font-medium;
   }
   .stat-value {
     @apply text-2xl font-mono font-bold;
@@ -138,9 +290,11 @@
   /* ── Alerts / Messages ── */
   .alert-tactical-error {
     @apply text-xs text-red-400 bg-red-950/20 border border-red-900/30 p-3 font-mono;
+    border-radius: var(--radius-input);
   }
   .alert-tactical-success {
     @apply text-xs text-tac-accent bg-tac-surface border border-tac-border p-3 font-mono;
+    border-radius: var(--radius-input);
   }
 
   /* ── Table ── */
@@ -151,7 +305,12 @@
     @apply border-b border-tac-border text-tac-muted text-left;
   }
   .table-tactical th {
-    @apply pb-2 font-normal uppercase tracking-wider text-[10px];
+    @apply pb-2 font-normal text-[10px];
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
+  }
+  [data-theme="material-you"] .table-tactical th {
+    @apply text-xs font-semibold;
   }
   .table-tactical tbody tr {
     @apply border-b border-tac-border/50;
@@ -163,11 +322,75 @@
   /* ── Split row selection ── */
   .split-row {
     @apply flex items-center gap-2 p-2 border cursor-pointer transition-all duration-150 font-mono text-sm;
+    border-radius: var(--radius-row);
   }
   .split-row-selected {
     @apply border-tac-accent/50 bg-tac-accent/5;
   }
   .split-row-unselected {
     @apply border-tac-border;
+  }
+
+  /* ── Material You typography helpers ── */
+  [data-theme="material-you"] .uppercase {
+    text-transform: none;
+  }
+  [data-theme="material-you"] .tracking-\[0\.15em\],
+  [data-theme="material-you"] .tracking-\[0\.2em\],
+  [data-theme="material-you"] .tracking-\[0\.25em\],
+  [data-theme="material-you"] .tracking-\[0\.3em\],
+  [data-theme="material-you"] .tracking-wider {
+    letter-spacing: 0.01em;
+  }
+
+  /* ── Circling Border Beam (App Palette) ── */
+  @keyframes border-beam-rotate {
+    0% {
+      transform: translate(-50%, -50%) rotate(0deg);
+    }
+    100% {
+      transform: translate(-50%, -50%) rotate(360deg);
+    }
+  }
+
+  .border-beam-container {
+    position: relative;
+    overflow: hidden;
+    padding: 1px;
+    background: rgb(var(--tac-border));
+    display: flex;
+    border-radius: var(--radius-card);
+  }
+
+  .border-beam-container::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 500px;
+    height: 500px;
+    max-width: none;
+    max-height: none;
+    background: conic-gradient(
+      from 0deg,
+      transparent 0deg,
+      transparent 270deg,
+      rgb(var(--tac-accent) / 0.25) 310deg,
+      rgb(var(--tac-accent)) 345deg,
+      rgb(var(--tac-bright)) 360deg
+    );
+    transform: translate(-50%, -50%);
+    animation: border-beam-rotate 3.5s linear infinite;
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  .border-beam-inner {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    background: rgb(var(--tac-surface));
+    border-radius: calc(var(--radius-card) - 1px);
   }
 }

@@ -1,0 +1,12 @@
+# Local development secrets and overrides for `npx wrangler dev` (gitignored).
+# Copy this file to `backend/.dev.vars` and fill in your own local values.
+JWT_SECRET="local-dev-jwt-secret-change-me"
+CORS_ORIGIN="http://localhost:3000"
+GOOGLE_REDIRECT_URI="http://localhost:8787/api/oauth/google/callback"
+GOOGLE_CLIENT_ID=""
+GOOGLE_CLIENT_SECRET=""
+GEMINI_API_KEY=""
+ZEPTOMAIL_API_KEY=""
+ZEPTOMAIL_FROM_ADDRESS="split@asphome.in"
+ZEPTOMAIL_API_URL="https://cpaas.zoho.in/v1.1/email"
+THIRD_PARTY_API_KEY="local-dev-api-key"

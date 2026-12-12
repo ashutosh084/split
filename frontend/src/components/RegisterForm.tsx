@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ApiError } from "@/lib/api";
+import { GoogleIcon } from "./GoogleIcon";
 
 interface Props {
   onRegister: (
@@ -30,7 +31,7 @@ export function RegisterForm({ onRegister, onSwitchToLogin }: Props) {
     try {
       await onRegister(email, password, name, username);
       setSuccess(
-        "Registration successful! You may now sign in after admin approval.",
+        "Registration successful! You may now sign in.",
       );
     } catch (err) {
       if (err instanceof ApiError) {
@@ -113,6 +114,23 @@ export function RegisterForm({ onRegister, onSwitchToLogin }: Props) {
           {loading ? "[ CREATING... ]" : "[ CREATE ACCOUNT ]"}
         </button>
       </form>
+
+      <div className="flex items-center gap-3 my-4">
+        <div className="flex-1 border-t border-tac-border" />
+        <span className="text-[10px] text-tac-dim font-mono uppercase tracking-wider">
+          or
+        </span>
+        <div className="flex-1 border-t border-tac-border" />
+      </div>
+
+      <a
+        href={`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787"}/api/oauth/google/login`}
+        className="btn-tactical-primary w-full flex items-center justify-center gap-2.5"
+      >
+        <GoogleIcon className="w-4 h-4 shrink-0" />
+        <span>[ SIGN IN WITH GOOGLE ]</span>
+      </a>
+
       <p className="text-[11px] text-tac-dim text-center mt-5 font-mono uppercase tracking-wider">
         Already have an account?{" "}
         <button
