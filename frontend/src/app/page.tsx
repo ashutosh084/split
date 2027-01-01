@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   User,
   getMe,
@@ -15,7 +15,11 @@ import {
   Friend,
   getFriends,
   Group,
+  GroupBalanceSummary,
+  GroupPickerItem,
   getGroups,
+  getGroupBalancesBatch,
+  getGroupPicker,
 } from "@/lib/api";
 import { LoginForm } from "@/components/LoginForm";
 import { RegisterForm } from "@/components/RegisterForm";
@@ -34,7 +38,7 @@ import { GroupDetailView } from "@/components/GroupDetailView";
 import { useTheme } from "@/components/ThemeProvider";
 import { formatLabel } from "@/lib/themes";
 import { ThemeSelectorModal } from "@/components/ThemeSelectorModal";
-import { Palette } from "lucide-react";
+import { Palette, RefreshCw } from "lucide-react";
 
 type View = "login" | "register" | "dashboard";
 
@@ -43,9 +47,26 @@ export default function Home() {
   const [view, setView] = useState<View>("login");
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [expensesCursor, setExpensesCursor] = useState<string | null>(null);
+  const [expensesHasMore, setExpensesHasMore] = useState(false);
+  const [expensesLoading, setExpensesLoading] = useState(false);
+  const [expensesLoadingMore, setExpensesLoadingMore] = useState(false);
+  const expensesLoadedRef = useRef(false);
   const [friends, setFriends] = useState<Friend[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [pickerGroups, setPickerGroups] = useState<GroupPickerItem[]>([]);
+  const [groupBalances, setGroupBalances] = useState<
+    Record<string, GroupBalanceSummary>
+  >({});
+  const [loadingBalanceIds, setLoadingBalanceIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [groupsCursor, setGroupsCursor] = useState<string | null>(null);
+  const [groupsHasMore, setGroupsHasMore] = useState(false);
   const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsLoadingMore, setGroupsLoadingMore] = useState(false);
+  const groupsLoadedRef = useRef(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<
     "overview" | "activity" | "friends" | "groups" | "admin"
@@ -97,18 +118,51 @@ export default function Home() {
       .catch(() => setLoading(false));
   }, []);
 
+  const fetchDeferredGroupBalances = useCallback(async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setLoadingBalanceIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return next;
+    });
+    try {
+      const res = await getGroupBalancesBatch(ids);
+      setGroupBalances((prev) => ({ ...prev, ...res.balances }));
+    } catch (err) {
+      console.error("Failed to load group balances:", err);
+      // Clear skeleton with settled fallback so UI never hangs indefinitely
+      setGroupBalances((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          if (next[id] === undefined) {
+            next[id] = { lent: 0, borrowed: 0, netBalance: 0 };
+          }
+        }
+        return next;
+      });
+    } finally {
+      setLoadingBalanceIds((prev) => {
+        const next = new Set(prev);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+    }
+  }, []);
+
+  const loadPickerGroups = useCallback(async () => {
+    try {
+      const data = await getGroupPicker();
+      setPickerGroups(data.groups);
+    } catch (err) {
+      console.error("Failed to load group picker:", err);
+    }
+  }, []);
+
   const loadDashboardData = useCallback(async () => {
     try {
-      const [dash, exp, fr, grp] = await Promise.all([
-        getDashboard(),
-        getExpenses(),
-        getFriends(),
-        getGroups(),
-      ]);
+      const [dash, fr] = await Promise.all([getDashboard(), getFriends()]);
       setDashboard(dash);
-      setExpenses(exp.expenses);
       setFriends(fr.friends);
-      setGroups(grp.groups);
     } catch (err) {
       console.error("Failed to load data:", err);
     } finally {
@@ -116,17 +170,79 @@ export default function Home() {
     }
   }, []);
 
-  const loadGroups = useCallback(async () => {
-    setGroupsLoading(true);
+  const loadExpenses = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setExpensesLoading(true);
     try {
-      const data = await getGroups();
-      setGroups(data.groups);
+      const exp = await getExpenses({ limit: 20 });
+      setExpenses(exp.expenses);
+      setExpensesCursor(exp.nextCursor);
+      setExpensesHasMore(exp.hasMore);
+      expensesLoadedRef.current = true;
     } catch (err) {
-      console.error("Failed to load groups:", err);
+      console.error("Failed to load expenses:", err);
     } finally {
-      setGroupsLoading(false);
+      if (!opts?.silent) setExpensesLoading(false);
     }
   }, []);
+
+  const loadMoreExpenses = useCallback(async () => {
+    if (!expensesHasMore || !expensesCursor || expensesLoadingMore) return;
+    setExpensesLoadingMore(true);
+    try {
+      const exp = await getExpenses({ limit: 20, cursor: expensesCursor });
+      setExpenses((prev) => {
+        const seen = new Set(prev.map((e) => e.id));
+        const unique = exp.expenses.filter((e) => !seen.has(e.id));
+        return [...prev, ...unique];
+      });
+      setExpensesCursor(exp.nextCursor);
+      setExpensesHasMore(exp.hasMore);
+    } catch (err) {
+      console.error("Failed to load more expenses:", err);
+    } finally {
+      setExpensesLoadingMore(false);
+    }
+  }, [expensesHasMore, expensesCursor, expensesLoadingMore]);
+
+  const loadGroups = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setGroupsLoading(true);
+      try {
+        const data = await getGroups({ limit: 10 });
+        setGroups(data.groups);
+        setGroupsCursor(data.nextCursor);
+        setGroupsHasMore(data.hasMore);
+        groupsLoadedRef.current = true;
+        // Defer balance computation so cards render immediately with skeletons
+        void fetchDeferredGroupBalances(data.groups.map((g) => g.id));
+      } catch (err) {
+        console.error("Failed to load groups:", err);
+      } finally {
+        if (!opts?.silent) setGroupsLoading(false);
+      }
+    },
+    [fetchDeferredGroupBalances],
+  );
+
+  const loadMoreGroups = useCallback(async () => {
+    if (!groupsHasMore || !groupsCursor || groupsLoadingMore) return;
+    setGroupsLoadingMore(true);
+    try {
+      const data = await getGroups({ limit: 10, cursor: groupsCursor });
+      setGroups((prev) => {
+        const existing = new Set(prev.map((g) => g.id));
+        const unique = data.groups.filter((g) => !existing.has(g.id));
+        return [...prev, ...unique];
+      });
+      setGroupsCursor(data.nextCursor);
+      setGroupsHasMore(data.hasMore);
+      void fetchDeferredGroupBalances(data.groups.map((g) => g.id));
+    } catch (err) {
+      console.error("Failed to load more groups:", err);
+    } finally {
+      setGroupsLoadingMore(false);
+    }
+  }, [groupsHasMore, groupsCursor, groupsLoadingMore, fetchDeferredGroupBalances]);
 
   const handleLogin = async (identifier: string, password: string) => {
     const data = await login({ identifier, password });
@@ -153,15 +269,31 @@ export default function Home() {
     syncUserTheme(undefined, false);
     setDashboard(null);
     setExpenses([]);
+    setExpensesCursor(null);
+    setExpensesHasMore(false);
+    expensesLoadedRef.current = false;
     setFriends([]);
     setGroups([]);
+    setPickerGroups([]);
+    setGroupBalances({});
+    setLoadingBalanceIds(new Set());
+    setGroupsCursor(null);
+    setGroupsHasMore(false);
+    groupsLoadedRef.current = false;
     setSelectedGroup(null);
     setView("login");
     setActiveTab("overview");
   };
 
   const refreshData = async () => {
-    await loadDashboardData();
+    const tasks: Array<Promise<unknown>> = [loadDashboardData()];
+    if (expensesLoadedRef.current || activeTab === "activity") {
+      tasks.push(loadExpenses({ silent: true }));
+    }
+    if (activeTab === "activity" || pickerGroups.length > 0) {
+      tasks.push(loadPickerGroups());
+    }
+    await Promise.all(tasks);
     setOverviewRefreshKey((k) => k + 1);
   };
 
@@ -170,7 +302,10 @@ export default function Home() {
       await loadDashboardData();
       setOverviewRefreshKey((k) => k + 1);
     } else if (activeTab === "activity") {
-      await loadDashboardData();
+      await Promise.all([
+        loadExpenses({ silent: expensesLoadedRef.current }),
+        loadPickerGroups(),
+      ]);
     } else if (activeTab === "friends") {
       await loadDashboardData();
       setFriendsRefreshSignal((s) => s + 1);
@@ -179,22 +314,47 @@ export default function Home() {
         setGroupRefreshSignal((s) => s + 1);
         await loadDashboardData();
       } else {
-        await loadGroups();
+        await loadGroups({ silent: groupsLoadedRef.current });
       }
     } else if (activeTab === "admin") {
       setAdminRefreshSignal((s) => s + 1);
     }
-  }, [activeTab, selectedGroup, loadDashboardData, loadGroups]);
+  }, [
+    activeTab,
+    selectedGroup,
+    loadDashboardData,
+    loadExpenses,
+    loadPickerGroups,
+    loadGroups,
+  ]);
 
   const handleTabChange = (tab: typeof activeTab) => {
     setActiveTab(tab);
     setSelectedGroup(null);
   };
 
-  // Load groups when the Groups tab is opened
+  const handleManualRefresh = useCallback(async () => {
+    if (isRefreshing || loading) return;
+    setIsRefreshing(true);
+    try {
+      await handlePullRefresh();
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, loading, handlePullRefresh]);
+
+  // Lazy load Activity expenses & group picker when Activity tab opens
+  useEffect(() => {
+    if (activeTab === "activity") {
+      void loadExpenses({ silent: expensesLoadedRef.current });
+      void loadPickerGroups();
+    }
+  }, [activeTab, loadExpenses, loadPickerGroups]);
+
+  // Refresh groups in the background (stale-while-revalidate) when Groups tab opens
   useEffect(() => {
     if (activeTab === "groups") {
-      loadGroups();
+      void loadGroups({ silent: groupsLoadedRef.current });
     }
   }, [activeTab, loadGroups]);
 
@@ -251,9 +411,23 @@ export default function Home() {
       {/* Header */}
       <header className="bg-tac-surface border-b border-tac-border sticky top-0 z-10">
         <div className="max-w-5xl mx-auto px-2 sm:px-4 flex flex-wrap items-center justify-between gap-2 sm:gap-3 py-2 sm:py-3">
-          <h1 className="text-lg font-mono font-bold text-tac-accent tracking-[0.15em] uppercase">
-            {theme === "material-you" ? "Split" : "[ SPLIT ]"}
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-mono font-bold text-tac-accent tracking-[0.15em] uppercase">
+              {theme === "material-you" ? "Split" : "[ SPLIT ]"}
+            </h1>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing || loading}
+              className="btn-tactical-ghost px-1.5 py-1 text-tac-accent disabled:opacity-50"
+              title="Refresh"
+              aria-label="Refresh current view"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs text-tac-muted uppercase tracking-wider font-mono">
               {user.name}
@@ -327,24 +501,36 @@ export default function Home() {
                   refreshKey={overviewRefreshKey}
                   onSettled={refreshData}
                 />
-                <TagOverview expenses={expenses} currentUserId={user.id} />
+                <TagOverview
+                  currentUserId={user.id}
+                  refreshKey={overviewRefreshKey}
+                />
               </div>
             )}
             {activeTab === "activity" && (
               <div className="space-y-6">
                 <CreateExpenseForm
                   friends={friends}
-                  groups={groups}
+                  groups={pickerGroups}
                   currentUser={user}
                   onCreated={refreshData}
                 />
-                <ExpenseList
-                  expenses={expenses}
-                  groups={groups}
-                  currentUserId={user.id}
-                  isAdmin={user.isAdmin}
-                  onSettled={refreshData}
-                />
+                {expensesLoading && expenses.length === 0 ? (
+                  <div className="flex justify-center py-12">
+                    <div className="spinner-tactical" />
+                  </div>
+                ) : (
+                  <ExpenseList
+                    expenses={expenses}
+                    groups={pickerGroups}
+                    currentUserId={user.id}
+                    isAdmin={user.isAdmin}
+                    hasMore={expensesHasMore}
+                    loadingMore={expensesLoadingMore}
+                    onLoadMore={loadMoreExpenses}
+                    onSettled={refreshData}
+                  />
+                )}
               </div>
             )}
             {activeTab === "friends" && (
@@ -359,10 +545,21 @@ export default function Home() {
             )}
             {activeTab === "groups" && !selectedGroup && (
               <div className="space-y-6">
-                <CreateGroupForm friends={friends} onCreated={loadGroups} />
+                <CreateGroupForm
+                  friends={friends}
+                  onCreated={() => {
+                    void loadGroups({ silent: groupsLoadedRef.current });
+                    void loadPickerGroups();
+                  }}
+                />
                 <GroupsList
                   groups={groups}
                   loading={groupsLoading}
+                  balances={groupBalances}
+                  loadingBalanceIds={loadingBalanceIds}
+                  hasMore={groupsHasMore}
+                  loadingMore={groupsLoadingMore}
+                  onLoadMore={loadMoreGroups}
                   onSelectGroup={setSelectedGroup}
                 />
               </div>

@@ -4,7 +4,11 @@ import { zValidator } from "@hono/zod-validator";
 import type { Bindings, Variables } from "../types";
 import { authRequired } from "../middleware/auth";
 import { uuid } from "../utils/helpers";
-import { fetchSplitsByExpense } from "../utils/balances";
+import {
+  fetchSplitsByExpense,
+  fetchTagObjectsByExpense,
+  parseCursor,
+} from "../utils/balances";
 import {
   notifyExpenseAdded,
   notifyExpenseAssignedToGroup,
@@ -311,57 +315,70 @@ expenseRoutes.patch("/:id/settle/:splitId/approve", async (c) => {
 
 /**
  * GET /api/expenses
- * Lists all expenses the current user is involved in, with tags.
+ * Lists expenses the current user is involved in using keyset cursor pagination.
+ * Query params: ?limit=20 (1-50), ?cursor=<createdAt>:<id>, ?tag=<name|__untagged__>
  */
 expenseRoutes.get("/", async (c) => {
   const currentUser = c.get("user");
   const db = c.env.DB;
 
+  const limitParam = parseInt(c.req.query("limit") || "20", 10);
+  const limit = Math.min(Math.max(Number.isNaN(limitParam) ? 20 : limitParam, 1), 50);
+
+  const cursorParsed = parseCursor(c.req.query("cursor"));
+  if (!cursorParsed.ok) {
+    return c.json(
+      { error: "Invalid cursor format. Expected '<createdAt>:<id>'." },
+      400,
+    );
+  }
+  const cursor = cursorParsed.value;
+  const tagFilter = c.req.query("tag")?.trim();
+
+  let query = `
+    SELECT DISTINCT e.id, e.payer_id, e.created_by, e.group_id, e.amount, e.name, e.description, e.created_at,
+                    p.name as payer_name, g.name as group_name
+    FROM Expenses e
+    JOIN Users p ON e.payer_id = p.id
+    JOIN ExpenseSplits s ON s.expense_id = e.id
+    LEFT JOIN Groups g ON e.group_id = g.id
+    WHERE (s.user_id = ? OR e.payer_id = ?)
+  `;
+  const bindings: unknown[] = [currentUser.userId, currentUser.userId];
+
+  if (tagFilter === "__untagged__") {
+    query +=
+      " AND NOT EXISTS (SELECT 1 FROM ExpenseTags et WHERE et.expense_id = e.id)";
+  } else if (tagFilter) {
+    query +=
+      " AND EXISTS (SELECT 1 FROM ExpenseTags et JOIN Tags t ON t.id = et.tag_id WHERE et.expense_id = e.id AND t.name = ?)";
+    bindings.push(tagFilter);
+  }
+
+  if (cursor) {
+    query += " AND (e.created_at < ? OR (e.created_at = ? AND e.id < ?))";
+    bindings.push(cursor.ts, cursor.ts, cursor.id);
+  }
+
+  query += " ORDER BY e.created_at DESC, e.id DESC LIMIT ?";
+  bindings.push(limit + 1);
+
   const expenses = await db
-    .prepare(
-      `SELECT DISTINCT e.id, e.payer_id, e.created_by, e.group_id, e.amount, e.name, e.description, e.created_at,
-              p.name as payer_name, g.name as group_name
-       FROM Expenses e
-       JOIN Users p ON e.payer_id = p.id
-       JOIN ExpenseSplits s ON s.expense_id = e.id
-       LEFT JOIN Groups g ON e.group_id = g.id
-       WHERE s.user_id = ? OR e.payer_id = ?
-       ORDER BY e.created_at DESC`,
-    )
-    .bind(currentUser.userId, currentUser.userId)
+    .prepare(query)
+    .bind(...bindings)
     .all();
 
-  const rows = expenses.results as Array<Record<string, unknown>>;
+  const fetched = expenses.results as Array<Record<string, unknown>>;
+  const hasMore = fetched.length > limit;
+  const rows = hasMore ? fetched.slice(0, limit) : fetched;
 
-  // Fetch tags and splits for all returned expenses
+  // Fetch tags and splits for all returned expenses (chunked for D1 100-param safety)
   if (rows.length > 0) {
-    const placeholders = rows.map(() => "?").join(",");
     const ids = rows.map((r) => r.id as string);
-    const [tagRows, splitsByExpense] = await Promise.all([
-      db
-        .prepare(
-          `SELECT et.expense_id, t.id, t.name
-           FROM ExpenseTags et
-           JOIN Tags t ON et.tag_id = t.id
-           WHERE et.expense_id IN (${placeholders})`,
-        )
-        .bind(...ids)
-        .all(),
+    const [tagsByExpense, splitsByExpense] = await Promise.all([
+      fetchTagObjectsByExpense(db, ids),
       fetchSplitsByExpense(db, ids),
     ]);
-
-    const tagsByExpense: Record<
-      string,
-      Array<{ id: string; name: string }>
-    > = {};
-    for (const tr of tagRows.results as Array<{
-      expense_id: string;
-      id: string;
-      name: string;
-    }>) {
-      if (!tagsByExpense[tr.expense_id]) tagsByExpense[tr.expense_id] = [];
-      tagsByExpense[tr.expense_id].push({ id: tr.id, name: tr.name });
-    }
 
     for (const row of rows) {
       const id = row.id as string;
@@ -370,7 +387,11 @@ expenseRoutes.get("/", async (c) => {
     }
   }
 
-  return c.json({ expenses: rows });
+  const last = rows.length > 0 ? rows[rows.length - 1] : null;
+  const nextCursor =
+    hasMore && last ? `${Number(last.created_at)}:${last.id as string}` : null;
+
+  return c.json({ expenses: rows, nextCursor, hasMore });
 });
 
 /**

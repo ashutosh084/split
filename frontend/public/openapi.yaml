@@ -1,30 +1,31 @@
 openapi: 3.0.3
 info:
   title: Split Expense Manager — Third-Party Integration API
-  version: 1.0.0
-  description: |
-    Machine-to-machine (M2M) REST API for programmatically managing expenses, discovering users and groups, and querying ledger history in Split Expense Manager.
-    
-    ### Authentication
-    All endpoints require HTTP Bearer authentication using a static API key configured in your Cloudflare Worker environment:
-    ```http
-    Authorization: Bearer <THIRD_PARTY_API_KEY>
-    ```
+  version: 1.1.0
+  description: |-
+      Machine-to-machine (M2M) REST API for programmatically managing expenses, transfers, groups, tags, settlements, and balance verification in Split Expense Manager.
 
-    ### Flexible User Identifiers
-    Whenever a user identifier is requested (`payer`, `user`, `participants`), the API accepts any of:
-    - **UUID**: Internal user ID (e.g. `2e29333d-5310-4fbf-ab89-a8d4a9a81abe`)
-    - **Username**: Case-insensitive handle, with or without `@` (e.g. `nitesh` or `@nitesh`)
-    - **Email**: Case-insensitive email address (e.g. `anaardana97@gmail.com`)
+      ### Authentication
+      All endpoints require HTTP Bearer authentication using a static API key configured in your Cloudflare Worker environment:
+      ```http
+      Authorization: Bearer <THIRD_PARTY_API_KEY>
+      ```
+
+      ### Flexible User Identifiers
+      Whenever a user identifier is requested (`payer`, `from`, `to`, `recipient`, `user`, `actor`, `approver`, `createdBy`, `participants`), the API accepts any of:
+      - **UUID**: Internal user ID (e.g. `2e29333d-5310-4fbf-ab89-a8d4a9a81abe`)
+      - **Username**: Case-insensitive handle, with or without `@` (e.g. `nitesh` or `@nitesh`)
+      - **Email**: Case-insensitive email address (e.g. `anaardana97@gmail.com`)
+
+      ### Native Transfers (Zero DB Marker)
+      Transfers are stored as standard `Expenses` rows with 2 splits: sender (`0`, `isPaid: true`) and recipient (`amount`, `isPaid: false`). Use `POST /transfers` or `POST /expenses` with `splitType: "transfer"` (or `splitType: "exact"` with a `0`-amount split). All read/write responses compute `isTransfer: true` automatically.
 servers:
-  - url: https://split-api.aspkingas.workers.dev/api/v1
+  - url: "https://split-api.aspkingas.workers.dev/api/v1"
     description: Production Cloudflare Worker
-  - url: http://localhost:8787/api/v1
+  - url: "http://localhost:8787/api/v1"
     description: Local Development Server
-
 security:
   - BearerAuth: []
-
 paths:
   /users:
     get:
@@ -51,7 +52,7 @@ paths:
             minimum: 1
             maximum: 100
       responses:
-        '200':
+        200:
           description: A list of users.
           content:
             application/json:
@@ -63,10 +64,9 @@ paths:
                   users:
                     type: array
                     items:
-                      $ref: '#/components/schemas/User'
-        '401':
-          $ref: '#/components/responses/UnauthorizedError'
-
+                      $ref: "#/components/schemas/User"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
   /groups:
     get:
       summary: List Groups and Members
@@ -75,7 +75,7 @@ paths:
       tags:
         - Groups
       responses:
-        '200':
+        200:
           description: A list of groups with members.
           content:
             application/json:
@@ -87,10 +87,9 @@ paths:
                   groups:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Group'
-        '401':
-          $ref: '#/components/responses/UnauthorizedError'
-
+                      $ref: "#/components/schemas/Group"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
   /expenses:
     get:
       summary: List Recent Expenses
@@ -123,7 +122,7 @@ paths:
             minimum: 1
             maximum: 100
       responses:
-        '200':
+        200:
           description: A list of recent expenses.
           content:
             application/json:
@@ -135,18 +134,20 @@ paths:
                   expenses:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ExpenseSummary'
-        '401':
-          $ref: '#/components/responses/UnauthorizedError'
-
+                      $ref: "#/components/schemas/ExpenseSummary"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
     post:
       summary: Create an Expense
-      description: |
-        Creates a new expense and distributes debt across participants.
-        
-        Supports two splitting modes:
-        1. **Equal Split (`splitType: "equal"`)**: Provide `participants` array; shares are calculated automatically with exact penny-rounding.
-        2. **Exact Split (`splitType: "exact"`)**: Provide `splits` array with explicit amounts per user; sum must equal total amount.
+      description: |-
+          Creates a new expense and distributes debt across participants.
+
+          Supports three splitting modes:
+          1. **Equal Split (`splitType: "equal"`)**: Provide `participants` array; remainder paise are distributed 1 paisa each to the earliest participants.
+          2. **Exact Split (`splitType: "exact"`)**: Provide `splits` array with explicit amounts (`>= 0`, no duplicate users); sum must equal total `amount`.
+          3. **Transfer (`splitType: "transfer"`)**: Provide `recipient`; creates native 2-split transfer (`payer: 0`, `recipient: amount`).
+
+          Also supports optional backdated `createdAt` (Unix seconds), `notify: false` (silent bulk imports), `createdBy`, and `createMissingTags: false`.
       operationId: createExpense
       tags:
         - Expenses
@@ -155,7 +156,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateExpenseRequest'
+              $ref: "#/components/schemas/CreateExpenseRequest"
             examples:
               EqualSplit:
                 summary: Equal Split among 3 users
@@ -178,7 +179,7 @@ paths:
                 value:
                   name: Grocery Run
                   amount: 850
-                  payer: anaardana97@gmail.com
+                  payer: "anaardana97@gmail.com"
                   splitType: exact
                   splits:
                     - user: nitesh
@@ -188,7 +189,7 @@ paths:
                   tags:
                     - groceries
       responses:
-        '201':
+        201:
           description: Expense created successfully.
           content:
             application/json:
@@ -202,29 +203,29 @@ paths:
                     type: string
                     example: Expense created successfully
                   expense:
-                    $ref: '#/components/schemas/ExpenseDetail'
-        '400':
+                    $ref: "#/components/schemas/ExpenseDetail"
+        400:
           description: Invalid request payload or split sum mismatch.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedError'
-        '404':
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
           description: A referenced user identifier or group was not found.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
-  /expenses/{id}:
+                $ref: "#/components/schemas/ErrorResponse"
+  "/expenses/{id}":
     delete:
       summary: Delete an Expense (Rollback)
-      description: |
-        Permanently deletes an expense and automatically reverts all corresponding debt splits.
-        
-        **Safety Guard**: By default, deletion is blocked if another participant has already settled their share (`is_paid = 1`). Pass `?force=true` to override.
+      description: |-
+          Permanently deletes an expense and automatically reverts all corresponding debt splits.
+
+          **Safety Guard**: By default, deletion is blocked if another participant has already settled their share (`is_paid = 1`). Pass `?force=true` to override.
+
       operationId: deleteExpense
       tags:
         - Expenses
@@ -245,7 +246,7 @@ paths:
             type: boolean
             default: false
       responses:
-        '200':
+        200:
           description: Expense deleted successfully.
           content:
             application/json:
@@ -261,39 +262,325 @@ paths:
                   expenseId:
                     type: string
                     example: e4b2d150-71a2-4a0b-8d19-90d4f58c7321
-        '400':
+        400:
           description: Deletion rejected because a participant already settled (and force is not true).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          $ref: '#/components/responses/UnauthorizedError'
-        '404':
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
           description: Expense not found.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      summary: Get Expense Details
+      description: "Returns full details for a single expense including splits, tags, creator, and `isTransfer`."
+      operationId: getExpenseById
+      tags:
+        - Expenses
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The UUID of the expense.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        200:
+          description: Expense details.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - expense
+                properties:
+                  expense:
+                    $ref: "#/components/schemas/ExpenseDetail"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          description: Expense not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /tags:
+    get:
+      summary: List Existing Tags
+      description: Returns all existing global tags ordered alphabetically so clients can avoid creating duplicate/typo tags.
+      operationId: listTags
+      tags:
+        - Tags
+      responses:
+        200:
+          description: List of existing tags.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - tags
+                properties:
+                  tags:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TagItem"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+  "/groups/{id}/balances":
+    get:
+      summary: Get Group Balance Summary
+      description: Returns total group spend and per-member paid/owed/net/unpaidNet balances for ledger verification.
+      operationId: getGroupBalances
+      tags:
+        - Groups
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Group ID.
+          schema:
+            type: string
+            example: g-main
+      responses:
+        200:
+          description: Group balance summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupBalancesResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          description: Group not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /transfers:
+    post:
+      summary: Log a 1-to-1 Transfer
+      description: "Records a native 1-to-1 transfer between two users using the app's standard 2-split signature (`from`: `0`, `isPaid: true`; `to`: full `amount`, `isPaid: false`). Automatically surfaced with `isTransfer: true` across the app and API."
+      operationId: createTransfer
+      tags:
+        - Transfers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTransferRequest"
+            example:
+              from: 2e29333d-5310-4fbf-ab89-a8d4a9a81abe
+              to: u-asp
+              amount: 730.8
+              name: Transfer to asp (2,620 LKR cash at airport)
+              groupId: 04386a36-6fa4-4a43-aecd-e6a5af4c1fe5
+              createdAt: 1798454160
+              notify: false
+      responses:
+        201:
+          description: Transfer recorded successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - message
+                  - expense
+                properties:
+                  message:
+                    type: string
+                    example: Transfer recorded successfully
+                  expense:
+                    $ref: "#/components/schemas/ExpenseDetail"
+        400:
+          description: Invalid payload or sender equals recipient / non-member.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          description: User or group not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  "/expenses/{id}/group":
+    patch:
+      summary: Assign Standalone Expense to a Group
+      description: "One-way assignment of a standalone (`groupId: null`) expense to a group. Enforces the subset membership rule."
+      operationId: assignExpenseGroup
+      tags:
+        - Expenses
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - groupId
+              properties:
+                groupId:
+                  type: string
+                  example: g-main
+                actor:
+                  type: string
+                  description: Optional actor identifier for notification attribution.
+                notify:
+                  type: boolean
+                  default: true
+      responses:
+        200:
+          description: Expense assigned to group.
+        400:
+          description: Already in a group or participants not in target group.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          description: Expense, group, or actor not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  "/expenses/{id}/settle":
+    patch:
+      summary: Request Settlement for a Split
+      description: "Marks `settlementRequested = true` for the specified participant's unpaid split."
+      operationId: requestExpenseSettlement
+      tags:
+        - Settlements
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user
+              properties:
+                user:
+                  type: string
+                  description: Identifier of participant requesting settlement.
+      responses:
+        200:
+          description: Settlement requested.
+        400:
+          description: Already settled or already requested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        404:
+          description: User or split not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  "/expenses/{id}/settle/{splitId}/approve":
+    patch:
+      summary: Approve Settlement for a Split
+      description: "Marks a split settled (`isPaid: true`). By default requires a pending settlement request unless `?force=true` is passed."
+      operationId: approveExpenseSettlement
+      tags:
+        - Settlements
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: splitId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approver:
+                  type: string
+                  description: Optional identifier; if provided, must match the expense payer.
+      responses:
+        200:
+          description: Settlement approved.
+        400:
+          description: Already settled or no settlement request pending.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        401:
+          $ref: "#/components/responses/UnauthorizedError"
+        403:
+          description: Approver is not the expense payer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        404:
+          description: Expense, split, or approver not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     BearerAuth:
       type: http
       scheme: bearer
       bearerFormat: API_KEY
-      description: Static secret key configured in Cloudflare Worker secrets (`THIRD_PARTY_API_KEY`).
-
+      description: "Static secret key configured in Cloudflare Worker secrets (`THIRD_PARTY_API_KEY`)."
   responses:
     UnauthorizedError:
       description: Missing or invalid API key in Authorization header.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ErrorResponse'
+            $ref: "#/components/schemas/ErrorResponse"
           example:
             error: "Unauthorized: Missing or invalid API key in Authorization header. Expected 'Authorization: Bearer <API_KEY>'."
-
   schemas:
     User:
       type: object
@@ -315,8 +602,7 @@ components:
         email:
           type: string
           format: email
-          example: anaardana97@gmail.com
-
+          example: "anaardana97@gmail.com"
     Group:
       type: object
       required:
@@ -342,8 +628,7 @@ components:
         members:
           type: array
           items:
-            $ref: '#/components/schemas/User'
-
+            $ref: "#/components/schemas/User"
     ExpenseSummary:
       type: object
       required:
@@ -371,14 +656,14 @@ components:
         amount:
           type: number
           format: double
-          example: 4682.00
+          example: 4682
         name:
           type: string
           example: Dine In - NOHO
         description:
           type: string
           nullable: true
-          example: Food: 4,286.10, Liquor: 395.00
+          example: "Food: 4,286.10, Liquor: 395.00"
         groupId:
           type: string
           nullable: true
@@ -394,7 +679,18 @@ components:
         splitsCount:
           type: integer
           example: 4
-
+        createdBy:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        isTransfer:
+          type: boolean
+        splits:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExpenseSplitItem"
     ExpenseDetail:
       type: object
       required:
@@ -402,6 +698,9 @@ components:
         - name
         - amount
         - payer
+        - createdBy
+        - tags
+        - isTransfer
         - splits
         - createdAt
       properties:
@@ -414,7 +713,7 @@ components:
         amount:
           type: number
           format: double
-          example: 750.00
+          example: 750
         description:
           type: string
           nullable: true
@@ -424,15 +723,25 @@ components:
           nullable: true
           example: g-main
         payer:
-          $ref: '#/components/schemas/User'
+          $ref: "#/components/schemas/User"
         splits:
           type: array
           items:
-            $ref: '#/components/schemas/ExpenseSplitItem'
+            $ref: "#/components/schemas/ExpenseSplitItem"
         createdAt:
           type: integer
           example: 1791932400
-
+        groupName:
+          type: string
+          nullable: true
+        createdBy:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        isTransfer:
+          type: boolean
     ExpenseSplitItem:
       type: object
       required:
@@ -450,12 +759,15 @@ components:
         amount:
           type: number
           format: double
-          example: 250.00
+          example: 250
         isPaid:
           type: boolean
           description: True if this split belongs to the payer (settled immediately), false if owed.
           example: true
-
+        id:
+          type: string
+        settlementRequested:
+          type: boolean
     CreateExpenseRequest:
       type: object
       required:
@@ -472,10 +784,10 @@ components:
           type: number
           minimum: 0.01
           maximum: 10000000
-          example: 1500.00
+          example: 1500
         payer:
           type: string
-          description: Identifier for the payer (UUID, @username, or email).
+          description: "Identifier for the payer (UUID, @username, or email)."
           example: nitesh
         groupId:
           type: string
@@ -497,13 +809,14 @@ components:
           enum:
             - equal
             - exact
+            - transfer
           default: equal
           description: Splitting strategy.
         participants:
           type: array
           items:
             type: string
-          description: Required when splitType is 'equal'. Array of identifiers (UUID, username, or email).
+          description: "Required when splitType is 'equal'. Array of identifiers (UUID, username, or email)."
           example:
             - nitesh
             - ankita
@@ -511,9 +824,27 @@ components:
         splits:
           type: array
           items:
-            $ref: '#/components/schemas/ExactSplitItem'
-          description: Required when splitType is 'exact'. Array of explicit split amounts. Sum must equal total amount.
-
+            $ref: "#/components/schemas/ExactSplitItem"
+          description: "Required when splitType is 'exact'. Array of explicit split amounts. Sum must equal total amount."
+        createdBy:
+          type: string
+          description: Optional creator identifier (defaults to payer).
+        createMissingTags:
+          type: boolean
+          default: true
+          description: If false, rejects unknown tags with 400 instead of auto-creating them.
+        recipient:
+          type: string
+          description: "Required when splitType is \"transfer\". Must differ from payer."
+        createdAt:
+          type: integer
+          minimum: 946684800
+          maximum: 4102444800
+          description: Optional backdated Unix timestamp in seconds (defaults to current time).
+        notify:
+          type: boolean
+          default: true
+          description: Set false to skip ZeptoMail email notifications (recommended for bulk imports).
     ExactSplitItem:
       type: object
       required:
@@ -522,13 +853,13 @@ components:
       properties:
         user:
           type: string
-          description: Identifier for the participant (UUID, @username, or email).
+          description: "Identifier for the participant (UUID, @username, or email)."
           example: ankita
         amount:
           type: number
-          minimum: 0.01
-          example: 500.00
-
+          minimum: 0
+          description: "Explicit share amount (>= 0; 0-amount splits are auto-marked isPaid: true)."
+          example: 500
     ErrorResponse:
       type: object
       required:
@@ -536,4 +867,111 @@ components:
       properties:
         error:
           type: string
-          example: Could not resolve user identifier(s) 'unknown_user'
+          example: "Could not resolve user identifier(s) 'unknown_user'"
+    TagItem:
+      type: object
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          example: dining
+    GroupMemberBalance:
+      type: object
+      required:
+        - userId
+        - name
+        - paid
+        - owed
+        - net
+        - unpaidNet
+      properties:
+        userId:
+          type: string
+        name:
+          type: string
+        username:
+          type: string
+          nullable: true
+        email:
+          type: string
+        paid:
+          type: number
+          format: double
+        owed:
+          type: number
+          format: double
+        net:
+          type: number
+          format: double
+        unpaidNet:
+          type: number
+          format: double
+    GroupBalancesResponse:
+      type: object
+      required:
+        - groupId
+        - groupName
+        - totalExpenses
+        - totalAmount
+        - members
+      properties:
+        groupId:
+          type: string
+        groupName:
+          type: string
+        totalExpenses:
+          type: integer
+        totalAmount:
+          type: number
+          format: double
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/GroupMemberBalance"
+    CreateTransferRequest:
+      type: object
+      required:
+        - from
+        - to
+        - amount
+      properties:
+        from:
+          type: string
+          description: "Sender identifier (UUID, @username, or email)."
+        to:
+          type: string
+          description: "Recipient identifier (UUID, @username, or email). Must differ from sender."
+        amount:
+          type: number
+          minimum: 0.01
+          maximum: 10000000
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: "Optional title (defaults to \"Transfer to <recipient>\")."
+        description:
+          type: string
+          maxLength: 500
+        groupId:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        createMissingTags:
+          type: boolean
+          default: true
+        createdBy:
+          type: string
+        createdAt:
+          type: integer
+          minimum: 946684800
+          maximum: 4102444800
+        notify:
+          type: boolean
+          default: true

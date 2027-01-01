@@ -2,7 +2,12 @@
 
 import { useState, useEffect, useRef } from "react";
 import { Plus, Camera, Mic, ArrowLeftRight } from "lucide-react";
-import type { Friend, Group, User, ResolvedVoiceExpense } from "@/lib/api";
+import type {
+  Friend,
+  GroupPickerItem,
+  User,
+  ResolvedVoiceExpense,
+} from "@/lib/api";
 import {
   createExpense,
   getGroup,
@@ -21,7 +26,7 @@ import { formatLabel } from "@/lib/themes";
 
 interface Props {
   friends: Friend[];
-  groups?: Group[];
+  groups?: GroupPickerItem[];
   currentUser: User;
   onCreated: () => void;
   /** When set, the expense is created inside this group. */

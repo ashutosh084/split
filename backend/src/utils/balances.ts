@@ -31,6 +31,34 @@ export function round2(n: number): number {
 }
 
 /**
+ * Parses a keyset pagination cursor formatted as `<unix_seconds>:<id>`.
+ */
+export function parseCursor(
+  raw: string | undefined,
+): { ok: true; value: { ts: number; id: string } | null } | { ok: false } {
+  if (!raw || raw.trim() === "") return { ok: true, value: null };
+  const sep = raw.indexOf(":");
+  if (sep <= 0 || sep === raw.length - 1) return { ok: false };
+  const ts = Number(raw.slice(0, sep));
+  const id = raw.slice(sep + 1).trim();
+  if (!Number.isInteger(ts) || ts < 0 || !id) return { ok: false };
+  return { ok: true, value: { ts, id } };
+}
+
+/**
+ * Splits an array into chunks to stay safely below Cloudflare D1's
+ * 100-bound-parameter-per-query limit for `WHERE ... IN (...)` clauses.
+ */
+export function chunkArray<T>(items: T[], size = 80): T[][] {
+  if (items.length <= size) return items.length === 0 ? [] : [items];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+/**
  * Aggregates bilateral unpaid splits into net balances per counterpart user.
  * Optionally includes settled friends (`includeSettled = true`).
  */
@@ -129,28 +157,73 @@ export function aggregateNetCounterparts(params: {
 
 /**
  * Batch-fetches tag names mapped by expense_id for constituent expense lists.
+ * Chunks IDs to stay under D1's 100-bound-parameter limit.
  */
 export async function fetchTagNamesByExpense(
   db: D1Database,
   expenseIds: string[],
 ): Promise<Record<string, string[]>> {
   const tagsByExpense: Record<string, string[]> = {};
-  if (expenseIds.length === 0) return tagsByExpense;
+  const chunks = chunkArray(expenseIds, 80);
+  if (chunks.length === 0) return tagsByExpense;
 
-  const placeholders = expenseIds.map(() => "?").join(",");
-  const tagRows = await db
-    .prepare(
-      `SELECT et.expense_id, t.name
-       FROM ExpenseTags et
-       JOIN Tags t ON et.tag_id = t.id
-       WHERE et.expense_id IN (${placeholders})`,
-    )
-    .bind(...expenseIds)
-    .all<{ expense_id: string; name: string }>();
+  const results = await Promise.all(
+    chunks.map((chunk) => {
+      const placeholders = chunk.map(() => "?").join(",");
+      return db
+        .prepare(
+          `SELECT et.expense_id, t.name
+           FROM ExpenseTags et
+           JOIN Tags t ON et.tag_id = t.id
+           WHERE et.expense_id IN (${placeholders})`,
+        )
+        .bind(...chunk)
+        .all<{ expense_id: string; name: string }>();
+    }),
+  );
 
-  for (const tr of tagRows.results || []) {
-    if (!tagsByExpense[tr.expense_id]) tagsByExpense[tr.expense_id] = [];
-    tagsByExpense[tr.expense_id].push(tr.name);
+  for (const res of results) {
+    for (const tr of res.results || []) {
+      if (!tagsByExpense[tr.expense_id]) tagsByExpense[tr.expense_id] = [];
+      tagsByExpense[tr.expense_id].push(tr.name);
+    }
+  }
+
+  return tagsByExpense;
+}
+
+/**
+ * Batch-fetches tag objects ({ id, name }) mapped by expense_id.
+ * Chunks IDs to stay under D1's 100-bound-parameter limit.
+ */
+export async function fetchTagObjectsByExpense(
+  db: D1Database,
+  expenseIds: string[],
+): Promise<Record<string, Array<{ id: string; name: string }>>> {
+  const tagsByExpense: Record<string, Array<{ id: string; name: string }>> = {};
+  const chunks = chunkArray(expenseIds, 80);
+  if (chunks.length === 0) return tagsByExpense;
+
+  const results = await Promise.all(
+    chunks.map((chunk) => {
+      const placeholders = chunk.map(() => "?").join(",");
+      return db
+        .prepare(
+          `SELECT et.expense_id, t.id, t.name
+           FROM ExpenseTags et
+           JOIN Tags t ON et.tag_id = t.id
+           WHERE et.expense_id IN (${placeholders})`,
+        )
+        .bind(...chunk)
+        .all<{ expense_id: string; id: string; name: string }>();
+    }),
+  );
+
+  for (const res of results) {
+    for (const tr of res.results || []) {
+      if (!tagsByExpense[tr.expense_id]) tagsByExpense[tr.expense_id] = [];
+      tagsByExpense[tr.expense_id].push({ id: tr.id, name: tr.name });
+    }
   }
 
   return tagsByExpense;
@@ -167,36 +240,44 @@ export interface ExpenseSplitRow {
 
 /**
  * Batch-fetches full split rows mapped by expense_id for expense list responses.
+ * Chunks IDs to stay under D1's 100-bound-parameter limit.
  */
 export async function fetchSplitsByExpense(
   db: D1Database,
   expenseIds: string[],
 ): Promise<Record<string, ExpenseSplitRow[]>> {
   const splitsByExpense: Record<string, ExpenseSplitRow[]> = {};
-  if (expenseIds.length === 0) return splitsByExpense;
+  const chunks = chunkArray(expenseIds, 80);
+  if (chunks.length === 0) return splitsByExpense;
 
-  const placeholders = expenseIds.map(() => "?").join(",");
-  const splitRows = await db
-    .prepare(
-      `SELECT s.id, s.expense_id, s.user_id, s.amount_owed, s.is_paid, s.settlement_requested,
-              u.name AS user_name
-       FROM ExpenseSplits s
-       JOIN Users u ON s.user_id = u.id
-       WHERE s.expense_id IN (${placeholders})`,
-    )
-    .bind(...expenseIds)
-    .all<ExpenseSplitRow & { expense_id: string }>();
+  const results = await Promise.all(
+    chunks.map((chunk) => {
+      const placeholders = chunk.map(() => "?").join(",");
+      return db
+        .prepare(
+          `SELECT s.id, s.expense_id, s.user_id, s.amount_owed, s.is_paid, s.settlement_requested,
+                  u.name AS user_name
+           FROM ExpenseSplits s
+           JOIN Users u ON s.user_id = u.id
+           WHERE s.expense_id IN (${placeholders})`,
+        )
+        .bind(...chunk)
+        .all<ExpenseSplitRow & { expense_id: string }>();
+    }),
+  );
 
-  for (const sr of splitRows.results || []) {
-    if (!splitsByExpense[sr.expense_id]) splitsByExpense[sr.expense_id] = [];
-    splitsByExpense[sr.expense_id].push({
-      id: sr.id,
-      user_id: sr.user_id,
-      user_name: sr.user_name,
-      amount_owed: Number(sr.amount_owed) || 0,
-      is_paid: Number(sr.is_paid) || 0,
-      settlement_requested: Number(sr.settlement_requested) || 0,
-    });
+  for (const res of results) {
+    for (const sr of res.results || []) {
+      if (!splitsByExpense[sr.expense_id]) splitsByExpense[sr.expense_id] = [];
+      splitsByExpense[sr.expense_id].push({
+        id: sr.id,
+        user_id: sr.user_id,
+        user_name: sr.user_name,
+        amount_owed: Number(sr.amount_owed) || 0,
+        is_paid: Number(sr.is_paid) || 0,
+        settlement_requested: Number(sr.settlement_requested) || 0,
+      });
+    }
   }
 
   return splitsByExpense;

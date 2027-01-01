@@ -262,8 +262,40 @@ export async function scanBillImage(
   return data as ScannedBillResult;
 }
 
-export async function getExpenses() {
-  return apiFetch<{ expenses: Expense[] }>("/api/expenses");
+export interface ExpensesPageResponse {
+  expenses: Expense[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export async function getExpenses(opts?: {
+  limit?: number;
+  cursor?: string | null;
+  tag?: string;
+}) {
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  if (opts?.cursor) params.set("cursor", opts.cursor);
+  if (opts?.tag) params.set("tag", opts.tag);
+  const qs = params.toString();
+  return apiFetch<ExpensesPageResponse>(`/api/expenses${qs ? `?${qs}` : ""}`);
+}
+
+export interface TagSummaryItem {
+  id: string;
+  name: string;
+  expenseCount: number;
+  totalAmount: number;
+}
+
+export interface TagSummaryResponse {
+  tags: TagSummaryItem[];
+  untaggedCount: number;
+  untaggedTotal: number;
+}
+
+export async function getTagSummary() {
+  return apiFetch<TagSummaryResponse>("/api/users/me/tag-summary");
 }
 
 export async function getExpense(id: string) {
@@ -318,6 +350,25 @@ export interface Group {
   netBalance?: number;
 }
 
+export interface GroupBalanceSummary {
+  lent: number;
+  borrowed: number;
+  netBalance: number;
+}
+
+export interface GroupsPageResponse {
+  groups: Group[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+export interface GroupPickerItem {
+  id: string;
+  name: string;
+  memberIds: string[];
+  memberCount: number;
+}
+
 export interface GroupMember {
   id: string;
   email: string;
@@ -337,6 +388,8 @@ export interface GroupDetail extends Group {
   members: GroupMember[];
   insights: GroupInsights;
   expenses: Expense[];
+  expensesNextCursor?: string | null;
+  expensesHasMore?: boolean;
 }
 
 export interface CreateGroupPayload {
@@ -345,12 +398,46 @@ export interface CreateGroupPayload {
   memberIds?: string[];
 }
 
-export async function getGroups() {
-  return apiFetch<{ groups: Group[] }>("/api/groups");
+export async function getGroups(opts?: {
+  limit?: number;
+  cursor?: string | null;
+}) {
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  if (opts?.cursor) params.set("cursor", opts.cursor);
+  const qs = params.toString();
+  return apiFetch<GroupsPageResponse>(`/api/groups${qs ? `?${qs}` : ""}`);
+}
+
+export async function getGroupBalancesBatch(groupIds: string[]) {
+  if (groupIds.length === 0) {
+    return { balances: {} as Record<string, GroupBalanceSummary> };
+  }
+  const params = new URLSearchParams({ ids: groupIds.join(",") });
+  return apiFetch<{ balances: Record<string, GroupBalanceSummary> }>(
+    `/api/groups/balances?${params.toString()}`,
+  );
+}
+
+export async function getGroupPicker() {
+  return apiFetch<{ groups: GroupPickerItem[] }>("/api/groups/picker");
 }
 
 export async function getGroup(id: string) {
   return apiFetch<GroupDetail>(`/api/groups/${id}`);
+}
+
+export async function getGroupExpenses(
+  id: string,
+  opts?: { limit?: number; cursor?: string | null },
+) {
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  if (opts?.cursor) params.set("cursor", opts.cursor);
+  const qs = params.toString();
+  return apiFetch<ExpensesPageResponse>(
+    `/api/groups/${id}/expenses${qs ? `?${qs}` : ""}`,
+  );
 }
 
 export async function createGroup(payload: CreateGroupPayload) {

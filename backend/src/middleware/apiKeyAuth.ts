@@ -2,6 +2,30 @@ import { createMiddleware } from "hono/factory";
 import type { Bindings, Variables } from "../types";
 
 /**
+ * Constant-time string equality check to mitigate timing side-channels
+ * on static Bearer API keys.
+ */
+function constantTimeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+
+  if (aBytes.length !== bBytes.length) {
+    let dummy = 0;
+    for (let i = 0; i < aBytes.length; i++) {
+      dummy |= aBytes[i] ^ aBytes[i];
+    }
+    return dummy < 0;
+  }
+
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+/**
  * Middleware for authenticating third-party / external API calls
  * using a static secret Bearer token configured in Cloudflare environment bindings.
  */
@@ -21,7 +45,7 @@ export const apiKeyAuth = createMiddleware<{
 
   const token = authHeader?.replace(/^Bearer\s+/i, "").trim();
 
-  if (!token || token !== expectedKey) {
+  if (!token || !constantTimeEqual(token, expectedKey)) {
     return c.json(
       {
         error:

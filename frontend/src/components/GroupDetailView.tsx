@@ -3,7 +3,12 @@
 import { useEffect, useState, useRef } from "react";
 import { Camera, Plus, Upload, Mic, ArrowLeftRight } from "lucide-react";
 import type { Friend, GroupDetail, User, ResolvedVoiceExpense } from "@/lib/api";
-import { getGroup, addGroupMembers, scanBillImage } from "@/lib/api";
+import {
+  getGroup,
+  getGroupExpenses,
+  addGroupMembers,
+  scanBillImage,
+} from "@/lib/api";
 import { CreateExpenseForm } from "./CreateExpenseForm";
 import { BulkExpenseForm } from "./BulkExpenseForm";
 import { ExpenseList } from "./ExpenseList";
@@ -48,6 +53,9 @@ export function GroupDetailView({
 }: Props) {
   const { theme } = useTheme();
   const [group, setGroup] = useState<GroupDetail | null>(null);
+  const [expensesCursor, setExpensesCursor] = useState<string | null>(null);
+  const [expensesHasMore, setExpensesHasMore] = useState(false);
+  const [loadingMoreExpenses, setLoadingMoreExpenses] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showAddMembers, setShowAddMembers] = useState(false);
@@ -188,10 +196,35 @@ export function GroupDetailView({
     try {
       const data = await getGroup(groupId);
       setGroup(data);
+      setExpensesCursor(data.expensesNextCursor ?? null);
+      setExpensesHasMore(Boolean(data.expensesHasMore));
     } catch {
       setError("Failed to load group.");
     } finally {
       if (!silent) setLoading(false);
+    }
+  };
+
+  const loadMoreGroupExpenses = async () => {
+    if (!expensesHasMore || !expensesCursor || loadingMoreExpenses) return;
+    setLoadingMoreExpenses(true);
+    try {
+      const res = await getGroupExpenses(groupId, {
+        limit: 20,
+        cursor: expensesCursor,
+      });
+      setGroup((prev) => {
+        if (!prev) return prev;
+        const seen = new Set(prev.expenses.map((e) => e.id));
+        const unique = res.expenses.filter((e) => !seen.has(e.id));
+        return { ...prev, expenses: [...prev.expenses, ...unique] };
+      });
+      setExpensesCursor(res.nextCursor);
+      setExpensesHasMore(res.hasMore);
+    } catch (err) {
+      console.error("Failed to load more group expenses:", err);
+    } finally {
+      setLoadingMoreExpenses(false);
     }
   };
 
@@ -784,8 +817,11 @@ export function GroupDetailView({
         expenses={group.expenses}
         currentUserId={currentUser.id}
         isAdmin={currentUser.isAdmin}
+        hasMore={expensesHasMore}
+        loadingMore={loadingMoreExpenses}
+        onLoadMore={loadMoreGroupExpenses}
         onSettled={() => {
-          loadGroup();
+          loadGroup(true);
           onChanged();
         }}
       />

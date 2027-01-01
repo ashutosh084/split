@@ -7,9 +7,12 @@ import { uuid, now } from "../utils/helpers";
 import { notifyGroupMembersAdded } from "../utils/email-notifications";
 import {
   aggregateNetCounterparts,
+  chunkArray,
   fetchSplitsByExpense,
   fetchTagNamesByExpense,
+  fetchTagObjectsByExpense,
   formatConstituentExpenses,
+  parseCursor,
   round2,
   type NetSplitRow,
 } from "../utils/balances";
@@ -112,55 +115,71 @@ groupRoutes.post("/", zValidator("json", createGroupSchema), async (c) => {
 
 /**
  * GET /api/groups
- * Lists all groups the current user is a member of, with member counts.
+ * Lists groups the current user belongs to using keyset cursor pagination.
+ * Intentionally omits lent/borrowed balance math — fetch deferred via GET /api/groups/balances.
  */
 groupRoutes.get("/", async (c) => {
   const currentUser = c.get("user");
   const db = c.env.DB;
   const userId = currentUser.userId;
 
-  const groups = await db
-    .prepare(
-      `SELECT g.id, g.name, g.description, g.created_by, g.created_at,
-              (SELECT COUNT(*) FROM GroupMembers gm WHERE gm.group_id = g.id) as memberCount,
-              (SELECT COALESCE(SUM(s.amount_owed), 0)
-                 FROM ExpenseSplits s
-                 JOIN Expenses e ON s.expense_id = e.id
-                 WHERE e.group_id = g.id AND e.payer_id = ? AND s.user_id != ? AND s.is_paid = 0) as lent,
-              (SELECT COALESCE(SUM(s.amount_owed), 0)
-                 FROM ExpenseSplits s
-                 JOIN Expenses e ON s.expense_id = e.id
-                 WHERE e.group_id = g.id AND s.user_id = ? AND e.payer_id != ? AND s.is_paid = 0) as borrowed
-       FROM Groups g
-       JOIN GroupMembers my ON my.group_id = g.id
-       WHERE my.user_id = ?
-       ORDER BY g.created_at DESC`,
-    )
-    .bind(userId, userId, userId, userId, userId)
-    .all();
+  const limitParam = parseInt(c.req.query("limit") || "10", 10);
+  const limit = Math.min(Math.max(Number.isNaN(limitParam) ? 10 : limitParam, 1), 50);
 
-  const rows: Array<Record<string, unknown>> = (
-    groups.results as Array<Record<string, unknown>>
-  ).map((g) => ({
-    ...g,
-    netBalance: (g.lent as number) - (g.borrowed as number),
-  }));
+  const cursorParsed = parseCursor(c.req.query("cursor"));
+  if (!cursorParsed.ok) {
+    return c.json({ error: "Invalid cursor format. Expected '<createdAt>:<id>'." }, 400);
+  }
+  const cursor = cursorParsed.value;
 
-  // Batch-fetch member IDs so frontend can filter eligible groups
+  let query = `
+    SELECT g.id, g.name, g.description, g.created_by, g.created_at,
+           (SELECT COUNT(*) FROM GroupMembers gm WHERE gm.group_id = g.id) as memberCount
+    FROM Groups g
+    JOIN GroupMembers my ON my.group_id = g.id
+    WHERE my.user_id = ?
+  `;
+  const bindings: unknown[] = [userId];
+
+  if (cursor) {
+    query += " AND (g.created_at < ? OR (g.created_at = ? AND g.id < ?))";
+    bindings.push(cursor.ts, cursor.ts, cursor.id);
+  }
+
+  query += " ORDER BY g.created_at DESC, g.id DESC LIMIT ?";
+  bindings.push(limit + 1);
+
+  const groupsRes = await db
+    .prepare(query)
+    .bind(...bindings)
+    .all<Record<string, unknown>>();
+
+  const fetched = groupsRes.results || [];
+  const hasMore = fetched.length > limit;
+  const rows = hasMore ? fetched.slice(0, limit) : fetched;
+
+  // Batch-fetch member IDs (chunked for D1 100-param safety)
   if (rows.length > 0) {
-    const placeholders = rows.map(() => "?").join(",");
     const groupIds = rows.map((g) => g.id as string);
-    const memberRows = await db
-      .prepare(
-        `SELECT group_id, user_id FROM GroupMembers WHERE group_id IN (${placeholders})`,
-      )
-      .bind(...groupIds)
-      .all<{ group_id: string; user_id: string }>();
+    const chunks = chunkArray(groupIds, 80);
+    const memberResults = await Promise.all(
+      chunks.map((chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        return db
+          .prepare(
+            `SELECT group_id, user_id FROM GroupMembers WHERE group_id IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .all<{ group_id: string; user_id: string }>();
+      }),
+    );
 
     const membersByGroup: Record<string, string[]> = {};
-    for (const mr of memberRows.results || []) {
-      if (!membersByGroup[mr.group_id]) membersByGroup[mr.group_id] = [];
-      membersByGroup[mr.group_id].push(mr.user_id);
+    for (const res of memberResults) {
+      for (const mr of res.results || []) {
+        if (!membersByGroup[mr.group_id]) membersByGroup[mr.group_id] = [];
+        membersByGroup[mr.group_id].push(mr.user_id);
+      }
     }
 
     for (const row of rows) {
@@ -168,7 +187,159 @@ groupRoutes.get("/", async (c) => {
     }
   }
 
-  return c.json({ groups: rows });
+  const last = rows.length > 0 ? rows[rows.length - 1] : null;
+  const nextCursor =
+    hasMore && last ? `${Number(last.created_at)}:${last.id as string}` : null;
+
+  return c.json({ groups: rows, nextCursor, hasMore });
+});
+
+/**
+ * GET /api/groups/picker
+ * Lightweight unpaginated list of group IDs, names, and memberIds
+ * for CreateExpenseForm and Assign-to-Group pickers.
+ */
+groupRoutes.get("/picker", async (c) => {
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+  const userId = currentUser.userId;
+
+  const groupsRes = await db
+    .prepare(
+      `SELECT g.id, g.name
+       FROM Groups g
+       JOIN GroupMembers my ON my.group_id = g.id
+       WHERE my.user_id = ?
+       ORDER BY g.created_at DESC, g.id DESC`,
+    )
+    .bind(userId)
+    .all<{ id: string; name: string }>();
+
+  const rows = groupsRes.results || [];
+  const membersByGroup: Record<string, string[]> = {};
+
+  if (rows.length > 0) {
+    const chunks = chunkArray(
+      rows.map((r) => r.id),
+      80,
+    );
+    const memberResults = await Promise.all(
+      chunks.map((chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        return db
+          .prepare(
+            `SELECT group_id, user_id FROM GroupMembers WHERE group_id IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .all<{ group_id: string; user_id: string }>();
+      }),
+    );
+
+    for (const res of memberResults) {
+      for (const mr of res.results || []) {
+        if (!membersByGroup[mr.group_id]) membersByGroup[mr.group_id] = [];
+        membersByGroup[mr.group_id].push(mr.user_id);
+      }
+    }
+  }
+
+  return c.json({
+    groups: rows.map((g) => {
+      const memberIds = membersByGroup[g.id] || [];
+      return {
+        id: g.id,
+        name: g.name,
+        memberIds,
+        memberCount: memberIds.length,
+      };
+    }),
+  });
+});
+
+/**
+ * GET /api/groups/balances?ids=g1,g2,...
+ * Deferred batch balance summary for a page of groups using one indexed GROUP BY query per chunk.
+ * Must be registered before GET /:id so "balances" is not captured as a group ID.
+ */
+groupRoutes.get("/balances", async (c) => {
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+  const userId = currentUser.userId;
+
+  const idsRaw = c.req.query("ids") || "";
+  const requestedIds = Array.from(
+    new Set(
+      idsRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    ),
+  );
+
+  if (requestedIds.length === 0) {
+    return c.json({ balances: {} });
+  }
+
+  const chunks = chunkArray(requestedIds, 70);
+  const [membershipResults, balanceResults] = await Promise.all([
+    Promise.all(
+      chunks.map((chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        return db
+          .prepare(
+            `SELECT group_id FROM GroupMembers WHERE user_id = ? AND group_id IN (${placeholders})`,
+          )
+          .bind(userId, ...chunk)
+          .all<{ group_id: string }>();
+      }),
+    ),
+    Promise.all(
+      chunks.map((chunk) => {
+        const placeholders = chunk.map(() => "?").join(",");
+        return db
+          .prepare(
+            `SELECT e.group_id,
+                    ROUND(SUM(CASE WHEN e.payer_id = ? AND s.user_id != ? THEN s.amount_owed ELSE 0 END), 2) AS lent,
+                    ROUND(SUM(CASE WHEN s.user_id = ? AND e.payer_id != ? THEN s.amount_owed ELSE 0 END), 2) AS borrowed
+             FROM GroupMembers gm
+             JOIN Expenses e ON e.group_id = gm.group_id
+             JOIN ExpenseSplits s ON s.expense_id = e.id
+             WHERE gm.user_id = ?
+               AND gm.group_id IN (${placeholders})
+               AND s.is_paid = 0
+             GROUP BY e.group_id`,
+          )
+          .bind(userId, userId, userId, userId, userId, ...chunk)
+          .all<{ group_id: string; lent: number; borrowed: number }>();
+      }),
+    ),
+  ]);
+
+  const balances: Record<
+    string,
+    { lent: number; borrowed: number; netBalance: number }
+  > = {};
+
+  // Initialize every accessible group in the request to settled (0)
+  for (const res of membershipResults) {
+    for (const row of res.results || []) {
+      balances[row.group_id] = { lent: 0, borrowed: 0, netBalance: 0 };
+    }
+  }
+
+  for (const res of balanceResults) {
+    for (const row of res.results || []) {
+      const lent = round2(Number(row.lent) || 0);
+      const borrowed = round2(Number(row.borrowed) || 0);
+      balances[row.group_id] = {
+        lent,
+        borrowed,
+        netBalance: round2(lent - borrowed),
+      };
+    }
+  }
+
+  return c.json({ balances });
 });
 
 /**
@@ -261,7 +432,7 @@ groupRoutes.get("/:id", async (c) => {
   const userId = currentUser.userId;
   const db = c.env.DB;
 
-  // Verify membership
+  // Verify membership first, then run all independent group reads in parallel
   const membership = await db
     .prepare("SELECT 1 FROM GroupMembers WHERE group_id = ? AND user_id = ?")
     .bind(groupId, userId)
@@ -270,124 +441,83 @@ groupRoutes.get("/:id", async (c) => {
     return c.json({ error: "You are not a member of this group" }, 403);
   }
 
-  const group = await db
-    .prepare(
-      "SELECT id, name, description, created_by, created_at FROM Groups WHERE id = ?",
-    )
-    .bind(groupId)
-    .first<{
-      id: string;
-      name: string;
-      description: string | null;
-      created_by: string;
-      created_at: number;
-    }>();
+  const expensePageLimit = 20;
+
+  const [group, members, totalGroupExpenditure, splitStats, expenses] =
+    await Promise.all([
+      db
+        .prepare(
+          "SELECT id, name, description, created_by, created_at FROM Groups WHERE id = ?",
+        )
+        .bind(groupId)
+        .first<{
+          id: string;
+          name: string;
+          description: string | null;
+          created_by: string;
+          created_at: number;
+        }>(),
+      db
+        .prepare(
+          `SELECT u.id, u.email, u.name, u.username
+           FROM GroupMembers gm
+           JOIN Users u ON gm.user_id = u.id
+           WHERE gm.group_id = ?
+           ORDER BY u.name COLLATE NOCASE`,
+        )
+        .bind(groupId)
+        .all(),
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(amount), 0) as total FROM Expenses WHERE group_id = ?",
+        )
+        .bind(groupId)
+        .first<{ total: number }>(),
+      db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN s.user_id = ? THEN s.amount_owed ELSE 0 END), 0) AS individual,
+             COALESCE(SUM(CASE WHEN e.payer_id = ? AND s.user_id != ? AND s.is_paid = 0 THEN s.amount_owed ELSE 0 END), 0) AS lent,
+             COALESCE(SUM(CASE WHEN s.user_id = ? AND e.payer_id != ? AND s.is_paid = 0 THEN s.amount_owed ELSE 0 END), 0) AS borrowed
+           FROM ExpenseSplits s
+           JOIN Expenses e ON s.expense_id = e.id
+           WHERE e.group_id = ?`,
+        )
+        .bind(userId, userId, userId, userId, userId, groupId)
+        .first<{ individual: number; lent: number; borrowed: number }>(),
+      db
+        .prepare(
+          `SELECT e.id, e.payer_id, e.created_by, e.group_id, e.amount, e.name, e.description, e.created_at,
+                  p.name as payer_name
+           FROM Expenses e
+           JOIN Users p ON e.payer_id = p.id
+           WHERE e.group_id = ?
+           ORDER BY e.created_at DESC, e.id DESC
+           LIMIT ?`,
+        )
+        .bind(groupId, expensePageLimit + 1)
+        .all(),
+    ]);
 
   if (!group) {
     return c.json({ error: "Group not found" }, 404);
   }
 
-  const members = await db
-    .prepare(
-      `SELECT u.id, u.email, u.name, u.username
-       FROM GroupMembers gm
-       JOIN Users u ON gm.user_id = u.id
-       WHERE gm.group_id = ?
-       ORDER BY u.name COLLATE NOCASE`,
-    )
-    .bind(groupId)
-    .all();
+  const lentTotal = splitStats?.lent ?? 0;
+  const borrowedTotal = splitStats?.borrowed ?? 0;
+  const fetchedRows = expenses.results as Array<Record<string, unknown>>;
+  const expensesHasMore = fetchedRows.length > expensePageLimit;
+  const rows = expensesHasMore
+    ? fetchedRows.slice(0, expensePageLimit)
+    : fetchedRows;
 
-  // --- Insights ---
-
-  // Total spent across all expenses in this group (by everyone)
-  const totalGroupExpenditure = await db
-    .prepare(
-      "SELECT COALESCE(SUM(amount), 0) as total FROM Expenses WHERE group_id = ?",
-    )
-    .bind(groupId)
-    .first<{ total: number }>();
-
-  // The current user's total share in this group
-  const individualExpenditure = await db
-    .prepare(
-      `SELECT COALESCE(SUM(s.amount_owed), 0) as total
-       FROM ExpenseSplits s
-       JOIN Expenses e ON s.expense_id = e.id
-       WHERE e.group_id = ? AND s.user_id = ?`,
-    )
-    .bind(groupId, userId)
-    .first<{ total: number }>();
-
-  // What others still owe the current user within this group
-  const lent = await db
-    .prepare(
-      `SELECT COALESCE(SUM(s.amount_owed), 0) as total
-       FROM ExpenseSplits s
-       JOIN Expenses e ON s.expense_id = e.id
-       WHERE e.group_id = ? AND e.payer_id = ? AND s.user_id != ? AND s.is_paid = 0`,
-    )
-    .bind(groupId, userId, userId)
-    .first<{ total: number }>();
-
-  // What the current user still owes others within this group
-  const borrowed = await db
-    .prepare(
-      `SELECT COALESCE(SUM(s.amount_owed), 0) as total
-       FROM ExpenseSplits s
-       JOIN Expenses e ON s.expense_id = e.id
-       WHERE e.group_id = ? AND s.user_id = ? AND e.payer_id != ? AND s.is_paid = 0`,
-    )
-    .bind(groupId, userId, userId)
-    .first<{ total: number }>();
-
-  const lentTotal = lent?.total ?? 0;
-  const borrowedTotal = borrowed?.total ?? 0;
-
-  // --- Expenses ---
-  const expenses = await db
-    .prepare(
-      `SELECT e.id, e.payer_id, e.created_by, e.group_id, e.amount, e.name, e.description, e.created_at,
-              p.name as payer_name
-       FROM Expenses e
-       JOIN Users p ON e.payer_id = p.id
-       WHERE e.group_id = ?
-       ORDER BY e.created_at DESC`,
-    )
-    .bind(groupId)
-    .all();
-
-  const rows = expenses.results as Array<Record<string, unknown>>;
-
-  // Batch-fetch tags and splits for all returned expenses
+  // Batch-fetch tags and splits (chunked for D1 100-param safety)
   if (rows.length > 0) {
-    const placeholders = rows.map(() => "?").join(",");
     const ids = rows.map((r) => r.id as string);
-    const [tagRows, splitsByExpense] = await Promise.all([
-      db
-        .prepare(
-          `SELECT et.expense_id, t.id, t.name
-           FROM ExpenseTags et
-           JOIN Tags t ON et.tag_id = t.id
-           WHERE et.expense_id IN (${placeholders})`,
-        )
-        .bind(...ids)
-        .all(),
+    const [tagsByExpense, splitsByExpense] = await Promise.all([
+      fetchTagObjectsByExpense(db, ids),
       fetchSplitsByExpense(db, ids),
     ]);
-
-    const tagsByExpense: Record<
-      string,
-      Array<{ id: string; name: string }>
-    > = {};
-    for (const tr of tagRows.results as Array<{
-      expense_id: string;
-      id: string;
-      name: string;
-    }>) {
-      if (!tagsByExpense[tr.expense_id]) tagsByExpense[tr.expense_id] = [];
-      tagsByExpense[tr.expense_id].push({ id: tr.id, name: tr.name });
-    }
 
     for (const row of rows) {
       const id = row.id as string;
@@ -396,18 +526,102 @@ groupRoutes.get("/:id", async (c) => {
     }
   }
 
+  const lastRow = rows.length > 0 ? rows[rows.length - 1] : null;
+  const expensesNextCursor =
+    expensesHasMore && lastRow
+      ? `${Number(lastRow.created_at)}:${lastRow.id as string}`
+      : null;
+
   return c.json({
     ...group,
     members: members.results,
     insights: {
       totalGroupExpenditure: totalGroupExpenditure?.total ?? 0,
-      individualExpenditure: individualExpenditure?.total ?? 0,
+      individualExpenditure: splitStats?.individual ?? 0,
       lent: lentTotal,
       borrowed: borrowedTotal,
       netBalance: lentTotal - borrowedTotal,
     },
     expenses: rows,
+    expensesNextCursor,
+    expensesHasMore,
   });
+});
+
+/**
+ * GET /api/groups/:id/expenses?limit=20&cursor=<createdAt>:<id>
+ * Dedicated paginated group expense history (avoids recomputing insights/members on scroll).
+ */
+groupRoutes.get("/:id/expenses", async (c) => {
+  const groupId = c.req.param("id");
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+
+  const limitParam = parseInt(c.req.query("limit") || "20", 10);
+  const limit = Math.min(Math.max(Number.isNaN(limitParam) ? 20 : limitParam, 1), 50);
+
+  const cursorParsed = parseCursor(c.req.query("cursor"));
+  if (!cursorParsed.ok) {
+    return c.json(
+      { error: "Invalid cursor format. Expected '<createdAt>:<id>'." },
+      400,
+    );
+  }
+  const cursor = cursorParsed.value;
+
+  const membership = await db
+    .prepare("SELECT 1 FROM GroupMembers WHERE group_id = ? AND user_id = ?")
+    .bind(groupId, currentUser.userId)
+    .first();
+  if (!membership) {
+    return c.json({ error: "You are not a member of this group" }, 403);
+  }
+
+  let query = `
+    SELECT e.id, e.payer_id, e.created_by, e.group_id, e.amount, e.name, e.description, e.created_at,
+           p.name as payer_name
+    FROM Expenses e
+    JOIN Users p ON e.payer_id = p.id
+    WHERE e.group_id = ?
+  `;
+  const bindings: unknown[] = [groupId];
+
+  if (cursor) {
+    query += " AND (e.created_at < ? OR (e.created_at = ? AND e.id < ?))";
+    bindings.push(cursor.ts, cursor.ts, cursor.id);
+  }
+
+  query += " ORDER BY e.created_at DESC, e.id DESC LIMIT ?";
+  bindings.push(limit + 1);
+
+  const expensesRes = await db
+    .prepare(query)
+    .bind(...bindings)
+    .all();
+
+  const fetched = expensesRes.results as Array<Record<string, unknown>>;
+  const hasMore = fetched.length > limit;
+  const rows = hasMore ? fetched.slice(0, limit) : fetched;
+
+  if (rows.length > 0) {
+    const ids = rows.map((r) => r.id as string);
+    const [tagsByExpense, splitsByExpense] = await Promise.all([
+      fetchTagObjectsByExpense(db, ids),
+      fetchSplitsByExpense(db, ids),
+    ]);
+
+    for (const row of rows) {
+      const id = row.id as string;
+      (row as Record<string, unknown>).tags = tagsByExpense[id] || [];
+      (row as Record<string, unknown>).splits = splitsByExpense[id] || [];
+    }
+  }
+
+  const last = rows.length > 0 ? rows[rows.length - 1] : null;
+  const nextCursor =
+    hasMore && last ? `${Number(last.created_at)}:${last.id as string}` : null;
+
+  return c.json({ expenses: rows, nextCursor, hasMore });
 });
 
 /**

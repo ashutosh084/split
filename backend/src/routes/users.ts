@@ -33,41 +33,39 @@ userRoutes.get("/me/dashboard", async (c) => {
   const db = c.env.DB;
   const userId = currentUser.userId;
 
-  // Total cash out (all splits attributed to this user)
-  const totalSpent = await db
-    .prepare(
-      "SELECT COALESCE(SUM(amount_owed), 0) as total FROM ExpenseSplits WHERE user_id = ?",
-    )
-    .bind(userId)
-    .first<{ total: number }>();
+  // Two index-backed queries run in parallel (avoids full-table scan from cross-table OR)
+  const [mySplits, othersSplits] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(s.amount_owed), 0) AS totalSpent,
+           COALESCE(SUM(CASE WHEN s.is_paid = 0 AND e.payer_id != ? THEN s.amount_owed ELSE 0 END), 0) AS iOwe
+         FROM ExpenseSplits s
+         JOIN Expenses e ON s.expense_id = e.id
+         WHERE s.user_id = ?`,
+      )
+      .bind(userId, userId)
+      .first<{ totalSpent: number; iOwe: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(s.amount_owed), 0) AS othersOweMe
+         FROM Expenses e
+         JOIN ExpenseSplits s ON s.expense_id = e.id
+         WHERE e.payer_id = ? AND s.is_paid = 0 AND s.user_id != ?`,
+      )
+      .bind(userId, userId)
+      .first<{ othersOweMe: number }>(),
+  ]);
 
-  // What I owe (unpaid splits where I'm NOT the payer)
-  const iOwe = await db
-    .prepare(
-      `SELECT COALESCE(SUM(s.amount_owed), 0) as total
-       FROM ExpenseSplits s
-       JOIN Expenses e ON s.expense_id = e.id
-       WHERE s.user_id = ? AND s.is_paid = 0 AND e.payer_id != ?`,
-    )
-    .bind(userId, userId)
-    .first<{ total: number }>();
-
-  // What others owe me (unpaid splits where I AM the payer, but it's not my own split)
-  const othersOweMe = await db
-    .prepare(
-      `SELECT COALESCE(SUM(s.amount_owed), 0) as total
-       FROM ExpenseSplits s
-       JOIN Expenses e ON s.expense_id = e.id
-       WHERE e.payer_id = ? AND s.is_paid = 0 AND s.user_id != ?`,
-    )
-    .bind(userId, userId)
-    .first<{ total: number }>();
+  const totalSpent = mySplits?.totalSpent ?? 0;
+  const iOwe = mySplits?.iOwe ?? 0;
+  const othersOweMe = othersSplits?.othersOweMe ?? 0;
 
   return c.json({
-    totalSpent: totalSpent?.total ?? 0,
-    iOwe: iOwe?.total ?? 0,
-    othersOweMe: othersOweMe?.total ?? 0,
-    netBalance: (othersOweMe?.total ?? 0) - (iOwe?.total ?? 0),
+    totalSpent,
+    iOwe,
+    othersOweMe,
+    netBalance: othersOweMe - iOwe,
   });
 });
 
@@ -394,6 +392,70 @@ userRoutes.get("/me/balances/:counterpartId/expenses", async (c) => {
     type,
     total,
     expenses,
+  });
+});
+
+/**
+ * GET /api/users/me/tag-summary
+ * Server-side tag & untagged aggregation across ALL historical expenses for the user.
+ * Used by TagOverview so it stays accurate and deferred when Activity is paginated.
+ */
+userRoutes.get("/me/tag-summary", async (c) => {
+  const currentUser = c.get("user");
+  const db = c.env.DB;
+  const userId = currentUser.userId;
+
+  const [taggedRes, untaggedRes] = await Promise.all([
+    db
+      .prepare(
+        `WITH MyExpenses AS (
+           SELECT DISTINCT e.id, e.amount
+           FROM Expenses e
+           JOIN ExpenseSplits s ON s.expense_id = e.id
+           WHERE s.user_id = ? OR e.payer_id = ?
+         )
+         SELECT t.id, t.name,
+                COUNT(me.id) AS expenseCount,
+                ROUND(SUM(me.amount), 2) AS totalAmount
+         FROM MyExpenses me
+         JOIN ExpenseTags et ON et.expense_id = me.id
+         JOIN Tags t ON t.id = et.tag_id
+         GROUP BY t.id, t.name
+         ORDER BY expenseCount ASC, t.name ASC`,
+      )
+      .bind(userId, userId)
+      .all<{
+        id: string;
+        name: string;
+        expenseCount: number;
+        totalAmount: number;
+      }>(),
+    db
+      .prepare(
+        `WITH MyExpenses AS (
+           SELECT DISTINCT e.id, e.amount
+           FROM Expenses e
+           JOIN ExpenseSplits s ON s.expense_id = e.id
+           WHERE s.user_id = ? OR e.payer_id = ?
+         )
+         SELECT COUNT(me.id) AS expenseCount,
+                ROUND(COALESCE(SUM(me.amount), 0), 2) AS totalAmount
+         FROM MyExpenses me
+         WHERE NOT EXISTS (SELECT 1 FROM ExpenseTags et WHERE et.expense_id = me.id)`,
+      )
+      .bind(userId, userId)
+      .first<{ expenseCount: number; totalAmount: number }>(),
+  ]);
+
+  return c.json({
+    tags: (taggedRes.results || []).map((r) => ({
+      id: r.id,
+      name: r.name,
+      expenseCount: Number(r.expenseCount) || 0,
+      totalAmount: Number(r.totalAmount) || 0,
+    })),
+    untaggedCount: Number(untaggedRes?.expenseCount) || 0,
+    untaggedTotal: Number(untaggedRes?.totalAmount) || 0,
   });
 });
 

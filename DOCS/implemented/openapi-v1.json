@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Split Expense Manager — Third-Party Integration API",
-    "version": "1.0.0",
-    "description": "Machine-to-machine (M2M) REST API for programmatically managing expenses, discovering users and groups, and querying ledger history in Split Expense Manager.\n\n### Authentication\nAll endpoints require HTTP Bearer authentication using a static API key configured in your Cloudflare Worker environment:\n```http\nAuthorization: Bearer <THIRD_PARTY_API_KEY>\n```\n\n### Flexible User Identifiers\nWhenever a user identifier is requested (`payer`, `user`, `participants`), the API accepts any of:\n- **UUID**: Internal user ID (e.g. `2e29333d-5310-4fbf-ab89-a8d4a9a81abe`)\n- **Username**: Case-insensitive handle, with or without `@` (e.g. `nitesh` or `@nitesh`)\n- **Email**: Case-insensitive email address (e.g. `anaardana97@gmail.com`)\n"
+    "version": "1.1.0",
+    "description": "Machine-to-machine (M2M) REST API for programmatically managing expenses, transfers, groups, tags, settlements, and balance verification in Split Expense Manager.\n\n### Authentication\nAll endpoints require HTTP Bearer authentication using a static API key configured in your Cloudflare Worker environment:\n```http\nAuthorization: Bearer <THIRD_PARTY_API_KEY>\n```\n\n### Flexible User Identifiers\nWhenever a user identifier is requested (`payer`, `from`, `to`, `recipient`, `user`, `actor`, `approver`, `createdBy`, `participants`), the API accepts any of:\n- **UUID**: Internal user ID (e.g. `2e29333d-5310-4fbf-ab89-a8d4a9a81abe`)\n- **Username**: Case-insensitive handle, with or without `@` (e.g. `nitesh` or `@nitesh`)\n- **Email**: Case-insensitive email address (e.g. `anaardana97@gmail.com`)\n\n### Native Transfers (Zero DB Marker)\nTransfers are stored as standard `Expenses` rows with 2 splits: sender (`0`, `isPaid: true`) and recipient (`amount`, `isPaid: false`). Use `POST /transfers` or `POST /expenses` with `splitType: \"transfer\"` (or `splitType: \"exact\"` with a `0`-amount split). All read/write responses compute `isTransfer: true` automatically."
   },
   "servers": [
     {
@@ -188,7 +188,7 @@
       },
       "post": {
         "summary": "Create an Expense",
-        "description": "Creates a new expense and distributes debt across participants.\n\nSupports two splitting modes:\n1. **Equal Split (`splitType: \"equal\"`)**: Provide `participants` array; shares are calculated automatically with exact penny-rounding.\n2. **Exact Split (`splitType: \"exact\"`)**: Provide `splits` array with explicit amounts per user; sum must equal total amount.\n",
+        "description": "Creates a new expense and distributes debt across participants.\n\nSupports three splitting modes:\n1. **Equal Split (`splitType: \"equal\"`)**: Provide `participants` array; remainder paise are distributed 1 paisa each to the earliest participants.\n2. **Exact Split (`splitType: \"exact\"`)**: Provide `splits` array with explicit amounts (`>= 0`, no duplicate users); sum must equal total `amount`.\n3. **Transfer (`splitType: \"transfer\"`)**: Provide `recipient`; creates native 2-split transfer (`payer: 0`, `recipient: amount`).\n\nAlso supports optional backdated `createdAt` (Unix seconds), `notify: false` (silent bulk imports), `createdBy`, and `createMissingTags: false`.",
         "operationId": "createExpense",
         "tags": [
           "Expenses"
@@ -377,6 +377,456 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "Get Expense Details",
+        "description": "Returns full details for a single expense including splits, tags, creator, and `isTransfer`.",
+        "operationId": "getExpenseById",
+        "tags": [
+          "Expenses"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The UUID of the expense.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Expense details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "expense"
+                  ],
+                  "properties": {
+                    "expense": {
+                      "$ref": "#/components/schemas/ExpenseDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "Expense not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tags": {
+      "get": {
+        "summary": "List Existing Tags",
+        "description": "Returns all existing global tags ordered alphabetically so clients can avoid creating duplicate/typo tags.",
+        "operationId": "listTags",
+        "tags": [
+          "Tags"
+        ],
+        "responses": {
+          "200": {
+            "description": "List of existing tags.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "tags"
+                  ],
+                  "properties": {
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TagItem"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          }
+        }
+      }
+    },
+    "/groups/{id}/balances": {
+      "get": {
+        "summary": "Get Group Balance Summary",
+        "description": "Returns total group spend and per-member paid/owed/net/unpaidNet balances for ledger verification.",
+        "operationId": "getGroupBalances",
+        "tags": [
+          "Groups"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Group ID.",
+            "schema": {
+              "type": "string",
+              "example": "g-main"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Group balance summary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupBalancesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "Group not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transfers": {
+      "post": {
+        "summary": "Log a 1-to-1 Transfer",
+        "description": "Records a native 1-to-1 transfer between two users using the app's standard 2-split signature (`from`: `0`, `isPaid: true`; `to`: full `amount`, `isPaid: false`). Automatically surfaced with `isTransfer: true` across the app and API.",
+        "operationId": "createTransfer",
+        "tags": [
+          "Transfers"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTransferRequest"
+              },
+              "example": {
+                "from": "2e29333d-5310-4fbf-ab89-a8d4a9a81abe",
+                "to": "u-asp",
+                "amount": 730.8,
+                "name": "Transfer to asp (2,620 LKR cash at airport)",
+                "groupId": "04386a36-6fa4-4a43-aecd-e6a5af4c1fe5",
+                "createdAt": 1798454160,
+                "notify": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Transfer recorded successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message",
+                    "expense"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "Transfer recorded successfully"
+                    },
+                    "expense": {
+                      "$ref": "#/components/schemas/ExpenseDetail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid payload or sender equals recipient / non-member.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "User or group not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/expenses/{id}/group": {
+      "patch": {
+        "summary": "Assign Standalone Expense to a Group",
+        "description": "One-way assignment of a standalone (`groupId: null`) expense to a group. Enforces the subset membership rule.",
+        "operationId": "assignExpenseGroup",
+        "tags": [
+          "Expenses"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "groupId"
+                ],
+                "properties": {
+                  "groupId": {
+                    "type": "string",
+                    "example": "g-main"
+                  },
+                  "actor": {
+                    "type": "string",
+                    "description": "Optional actor identifier for notification attribution."
+                  },
+                  "notify": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Expense assigned to group."
+          },
+          "400": {
+            "description": "Already in a group or participants not in target group.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "Expense, group, or actor not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/expenses/{id}/settle": {
+      "patch": {
+        "summary": "Request Settlement for a Split",
+        "description": "Marks `settlementRequested = true` for the specified participant's unpaid split.",
+        "operationId": "requestExpenseSettlement",
+        "tags": [
+          "Settlements"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "user"
+                ],
+                "properties": {
+                  "user": {
+                    "type": "string",
+                    "description": "Identifier of participant requesting settlement."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settlement requested."
+          },
+          "400": {
+            "description": "Already settled or already requested.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "User or split not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/expenses/{id}/settle/{splitId}/approve": {
+      "patch": {
+        "summary": "Approve Settlement for a Split",
+        "description": "Marks a split settled (`isPaid: true`). By default requires a pending settlement request unless `?force=true` is passed.",
+        "operationId": "approveExpenseSettlement",
+        "tags": [
+          "Settlements"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "splitId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "approver": {
+                    "type": "string",
+                    "description": "Optional identifier; if provided, must match the expense payer."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settlement approved."
+          },
+          "400": {
+            "description": "Already settled or no settlement request pending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "description": "Approver is not the expense payer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Expense, split, or approver not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -529,6 +979,24 @@
           "splitsCount": {
             "type": "integer",
             "example": 4
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isTransfer": {
+            "type": "boolean"
+          },
+          "splits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpenseSplitItem"
+            }
           }
         }
       },
@@ -539,6 +1007,9 @@
           "name",
           "amount",
           "payer",
+          "createdBy",
+          "tags",
+          "isTransfer",
           "splits",
           "createdAt"
         ],
@@ -578,6 +1049,22 @@
           "createdAt": {
             "type": "integer",
             "example": 1791932400
+          },
+          "groupName": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isTransfer": {
+            "type": "boolean"
           }
         }
       },
@@ -607,6 +1094,12 @@
             "type": "boolean",
             "description": "True if this split belongs to the payer (settled immediately), false if owed.",
             "example": true
+          },
+          "id": {
+            "type": "string"
+          },
+          "settlementRequested": {
+            "type": "boolean"
           }
         }
       },
@@ -659,7 +1152,8 @@
             "type": "string",
             "enum": [
               "equal",
-              "exact"
+              "exact",
+              "transfer"
             ],
             "default": "equal",
             "description": "Splitting strategy."
@@ -682,6 +1176,30 @@
               "$ref": "#/components/schemas/ExactSplitItem"
             },
             "description": "Required when splitType is 'exact'. Array of explicit split amounts. Sum must equal total amount."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Optional creator identifier (defaults to payer)."
+          },
+          "createMissingTags": {
+            "type": "boolean",
+            "default": true,
+            "description": "If false, rejects unknown tags with 400 instead of auto-creating them."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Required when splitType is \"transfer\". Must differ from payer."
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 946684800,
+            "maximum": 4102444800,
+            "description": "Optional backdated Unix timestamp in seconds (defaults to current time)."
+          },
+          "notify": {
+            "type": "boolean",
+            "default": true,
+            "description": "Set false to skip ZeptoMail email notifications (recommended for bulk imports)."
           }
         }
       },
@@ -699,7 +1217,8 @@
           },
           "amount": {
             "type": "number",
-            "minimum": 0.01,
+            "minimum": 0,
+            "description": "Explicit share amount (>= 0; 0-amount splits are auto-marked isPaid: true).",
             "example": 500
           }
         }
@@ -713,6 +1232,153 @@
           "error": {
             "type": "string",
             "example": "Could not resolve user identifier(s) 'unknown_user'"
+          }
+        }
+      },
+      "TagItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "example": "dining"
+          }
+        }
+      },
+      "GroupMemberBalance": {
+        "type": "object",
+        "required": [
+          "userId",
+          "name",
+          "paid",
+          "owed",
+          "net",
+          "unpaidNet"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string",
+            "nullable": true
+          },
+          "email": {
+            "type": "string"
+          },
+          "paid": {
+            "type": "number",
+            "format": "double"
+          },
+          "owed": {
+            "type": "number",
+            "format": "double"
+          },
+          "net": {
+            "type": "number",
+            "format": "double"
+          },
+          "unpaidNet": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "GroupBalancesResponse": {
+        "type": "object",
+        "required": [
+          "groupId",
+          "groupName",
+          "totalExpenses",
+          "totalAmount",
+          "members"
+        ],
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "totalExpenses": {
+            "type": "integer"
+          },
+          "totalAmount": {
+            "type": "number",
+            "format": "double"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupMemberBalance"
+            }
+          }
+        }
+      },
+      "CreateTransferRequest": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "amount"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Sender identifier (UUID, @username, or email)."
+          },
+          "to": {
+            "type": "string",
+            "description": "Recipient identifier (UUID, @username, or email). Must differ from sender."
+          },
+          "amount": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 10000000
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Optional title (defaults to \"Transfer to <recipient>\")."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "groupId": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createMissingTags": {
+            "type": "boolean",
+            "default": true
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 946684800,
+            "maximum": 4102444800
+          },
+          "notify": {
+            "type": "boolean",
+            "default": true
           }
         }
       }

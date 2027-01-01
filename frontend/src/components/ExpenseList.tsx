@@ -1,6 +1,6 @@
 "use client";
 
-import type { Expense, Group } from "@/lib/api";
+import type { Expense, GroupPickerItem } from "@/lib/api";
 import {
   requestSettleExpense,
   approveSettlement,
@@ -11,13 +11,19 @@ import {
 } from "@/lib/api";
 import { useState } from "react";
 import { ArrowLeftRight } from "lucide-react";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { useTheme } from "./ThemeProvider";
+import { formatLabel } from "@/lib/themes";
 
 interface Props {
   expenses: Expense[];
-  groups?: Group[];
+  groups?: GroupPickerItem[];
   currentUserId: string;
   onSettled: () => void;
   isAdmin?: boolean;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
 }
 
 export function ExpenseList({
@@ -26,7 +32,16 @@ export function ExpenseList({
   currentUserId,
   onSettled,
   isAdmin,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
 }: Props) {
+  const { theme } = useTheme();
+  const sentinelRef = useInfiniteScroll({
+    hasMore: Boolean(hasMore && onLoadMore),
+    isLoading: loadingMore,
+    onLoadMore: () => onLoadMore?.(),
+  });
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Expense | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -426,6 +441,42 @@ export function ExpenseList({
           </div>
         );
       })}
+
+      {/* Infinite scroll sentinel & Load More fallback */}
+      {onLoadMore && (
+        <>
+          <div ref={sentinelRef} className="h-1" aria-hidden="true" />
+
+          {loadingMore && (
+            <div className="flex items-center justify-center gap-2 py-4 text-xs font-mono text-tac-muted uppercase tracking-wider">
+              <div className="spinner-tactical-sm" />
+              <span>
+                {theme === "material-you"
+                  ? "Loading more activity..."
+                  : "[ LOADING MORE ACTIVITY... ]"}
+              </span>
+            </div>
+          )}
+
+          {hasMore && !loadingMore && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                className="btn-tactical-ghost text-xs px-5 py-2"
+              >
+                {formatLabel("[ LOAD MORE ]", theme)}
+              </button>
+            </div>
+          )}
+
+          {!hasMore && expenses.length > 0 && (
+            <p className="text-center text-[10px] text-tac-dim font-mono uppercase tracking-[0.2em] pt-2">
+              {formatLabel("[ END OF ACTIVITY ]", theme)}
+            </p>
+          )}
+        </>
+      )}
     </div>
   );
 }
